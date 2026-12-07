@@ -1,4 +1,4 @@
-<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-T6AId6FbUtI2Nm6kpDjoSJondOlGLZOhe2O4gwFEs28='; style-src 'unsafe-inline'; connect-src https://vgnpwlwkpxcumiqfmbti.supabase.co https://veri-r2-owner-sample.ssalgadoroa.workers.dev; img-src blob:; base-uri 'none'; form-action 'none'"><title>Veri · Prueba de acceso</title><style>body{font:1rem/1.5 system-ui,sans-serif;margin:0;background:#f6f8fb;color:#142234}main{max-width:38em;margin:10vh auto;padding:2rem}h1{line-height:1.15}button{background:#1647a1;color:white;border:0;border-radius:12px;padding:.85rem 1rem;font:inherit;font-weight:650}button:disabled{opacity:.6}#status{min-height:3em}</style></head><body><main><p>VERI · PILOTO PRIVADO</p><h1>Prueba de acceso</h1><p>Verifica la llave de acceso que ya usas en Veri. Esta prueba no abre ni cambia tu sesión habitual, ni concede acceso al depósito del equipo. Solo muestra una copia aislada de una foto migrada, con un permiso de un uso.</p><button id="start" type="button" disabled>Probar mi passkey y abrir la foto</button><p id="status" role="status">Si no aparece el botón activo, abre el enlace original en tu navegador.</p><img id="sample" hidden alt="Muestra aislada de foto migrada" style="max-width:100%;height:auto;border-radius:12px"></main><script>(() => {
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-pYm6Xc0rg77+qT451Km1a/oPbvESWrH+qjxRhKmAbhc='; style-src 'unsafe-inline'; connect-src https://vgnpwlwkpxcumiqfmbti.supabase.co https://veri-r2-owner-sample.ssalgadoroa.workers.dev; img-src blob:; base-uri 'none'; form-action 'none'"><title>Veri · Prueba de acceso</title><style>body{font:1rem/1.5 system-ui,sans-serif;margin:0;background:#f6f8fb;color:#142234}main{max-width:38em;margin:10vh auto;padding:2rem}h1{line-height:1.15}button{background:#1647a1;color:white;border:0;border-radius:12px;padding:.85rem 1rem;font:inherit;font-weight:650}button:disabled{opacity:.6}#status{min-height:3em}</style></head><body><main><p>VERI · PILOTO PRIVADO</p><h1>Prueba de acceso</h1><p>Prueba una subida con la llave de acceso que ya usas en Veri. Solo se envía una imagen ficticia al bucket privado de pruebas.</p><button id="start" type="button" disabled>Probar mi passkey y subir la imagen ficticia</button><p id="status" role="status">Si no aparece el botón activo, abre el enlace original en tu navegador.</p></main><script>(() => {
   "use strict";
   const el = id => document.getElementById(id);
   const button = el("start"), status = el("status");
@@ -38,22 +38,19 @@
       const checked = await request({action:"verify",id,credential:proof});
       if (!checked.verified || !/^[a-f0-9]{64}$/.test(checked.photoGrant || "")) throw new Error("verify");
       verified = true;
-      status.textContent = "Passkey verificada. Abriendo la foto migrada desde R2…";
-      const f=await fetch("https://veri-r2-owner-sample.ssalgadoroa.workers.dev/sample",{method:"POST",headers:{Authorization:"Bearer "+checked.photoGrant},credentials:"omit",cache:"no-store"});
-      if(!f.ok)throw new Error("HTTP " + f.status);
-      if(f.headers.get("Content-Type")!=="image/jpeg")throw new Error("photo");
-      const blob=await f.blob(); if(blob.size !== 495719)throw new Error("photo");
-      const url=URL.createObjectURL(blob);
-      try{
-        const img=el("sample"); img.src=url; await img.decode(); img.hidden=false;
-        status.textContent = "Passkey verificada. Foto migrada abierta desde R2.";
-      } finally { URL.revokeObjectURL(url); }
+      status.textContent = "Passkey verificada. Subiendo la imagen ficticia a R2…";
+      const expected = decode("iVBORw0KGgoAAAANSUhEUgAAALQAAABQCAIAAAA/esjxAAAEYElEQVR42u3db0wTZwDH8ed6LZOWqV22oFPRCmgorspkdBSqFEREFOIYUds5ZzRsixvT6CKKi2zdhNS4NYoEQRMjUzcdL+aGocaiDBpgtavU2m5QmJiQZdExddMapcUXt1wY5fqHuGTrfp9XcH3u7kn7zXMHyQH1jERBAMbCw1sAiAMQByAOQByAOABxAOIAxAHhju//5ZM9J/AehTF1vAYrB/wDK0cwfcF/UTDXBKwcgDgAcQDiAMQBiAMQByAOQByAOABxACAOQByAOABxAOIAxAGIAxAHhC3+kzpQeelmV1//56e/Zb5tOK7fU1FlaKi1dDmYLU0X2qqPfjHgaLZ0OSiKihIJd398wNRp/bnLIJmfwx7Hd4CmaIW6KC9KJCyvPHSx9XuuCTA7kmHCF9Bl2gNWm9P/udiv/9pxrEk+HSWq/KyuyWgihKxbvVL30TZZ2is3bw0ijtCcbzYVv1HExCESRk5/PtrudD189Ch/7Tsjh7FbpHNjD+v3KHNfH3WcUQNWaUrWFOauXLM5VjKjvqbi5Ww11wRG7nhQtyurYGPAc43a0XfLvIS4E3U6Jo5lWem1x85kZ6Se/KoRl5XQdFpsL0jn8GmaELI4/SVjS4f/8c7uvqnRzwUcIBZPOnK8wev1Dvzyq1g8KZiZOH7qjZk+NaRzcbn2Y+/QkIcQEhk5QSicUP/lNzlZabjnCJnH4718xZ6clEgIWapSnLvQ6n+8SpnS2m4JOKCnt//rc82EkPxclcHYFsxMFimS7c6ekM7FRZm6sEyrJ4RkLpIbWzpdfTdipk2JEAhwWQmZwWhakpHacdmWnJS4ffc+QkiEQHD2VBXzqnZfjfkHO7NFIODHz56pyHnN9yBjDpDETHu3WFMwYvEv21YsT5YdPnam0dAyckeKou7+ce+90kquQ3Gd0XeST0VEJMkSWtstTUbT8iXKedL4/FzVlOhnFfIFl9rMiCM0xpaOtzasliVevHqte8jj8X85L3lToy5crq+p57oDYAeIhJFHq7QlO/beGrzNDvtkf23wtw7sobzeYZrmeTxePk0z1wv/O0rnxjaerqZpXqxkxuK89cwSkpOZ9j+J40n+KHvn7p9u9wNN0YrG898FHHypzfzi/ISAAyiKqt7/waG6U5YrjnFPjD2X1ebMSE9hPmOrzRlwx8Hbd673D8gXyuxOF7Ol3dylUqbgsjKuK0uzqXTrpg911b4rttlq1+pq2JE9fTekCXE8HmedzAD1q3mZSrl48sT16oJ7991rN74/jlmx59pR/qm+onTL2+sIIVt2VnJNktky7B0mhGwt0xXmZ7O3LG73g5u//T4nbla363rYx0H5/zukzBOVeFY2/ATzyeI3pIA4AHEA4gDEAYgDEAcgDkAcgDgAcQAgDkAcgDgAcQDiAMQBiAMQByAOQBwAiAMQByAOQByAOABxwL9cUA9S4/9SY+UA+JsAT9kDVg4AxAGIAxAHIA5AHIA4AHEA4oAw9hj10tqJ2DhxZwAAAABJRU5ErkJggg==");
+      const put=await fetch("https://veri-r2-owner-sample.ssalgadoroa.workers.dev/upload-once",{method:"POST",headers:{Authorization:"Bearer "+checked.photoGrant,"Content-Type":"image/png"},body:expected,credentials:"omit",cache:"no-store"});
+      if(!put.ok) throw new Error("HTTP " + put.status);
+      const report=await put.json();
+      if(put.status!==201 || report.uploaded!==true || report.verified!==true || report.bytes!==1177)throw new Error("upload");
+      status.textContent = "Passkey verificada. Imagen ficticia subida y comprobada en R2.";
       button.textContent = "Prueba completada";
     } catch (e) {
       if (verified) {
         const detail = /^HTTP [1-5]\d\d$/.test(e.message) ? " (" + e.message + ")" : "";
-        status.textContent = "Passkey verificada, pero la foto migrada no se pudo abrir" + detail + ". Avísame sin compartir códigos.";
-        button.textContent = "Prueba de foto pendiente";
+        status.textContent = "Passkey verificada, pero la imagen de prueba no se pudo guardar" + detail + ". Avísame sin compartir códigos.";
+        button.textContent = "Subida de prueba pendiente";
       } else {
         status.textContent = e.name === "NotAllowedError" ? "Se canceló la confirmación. Puedes intentarlo otra vez." : "No se pudo iniciar o verificar el acceso. Es posible que el enlace ya se haya usado.";
         button.disabled = false;
