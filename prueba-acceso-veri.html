@@ -1,0 +1,47 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-DhzyO1dZ73VDV07ZmLmDZ9FjjKb+1A4gPagK37JGk1Q='; style-src 'unsafe-inline'; connect-src https://vgnpwlwkpxcumiqfmbti.supabase.co; base-uri 'none'; form-action 'none'"><title>Veri · Prueba de acceso</title><style>body{font:1rem/1.5 system-ui,sans-serif;margin:0;background:#f6f8fb;color:#142234}main{max-width:38em;margin:10vh auto;padding:2rem}h1{line-height:1.15}button{background:#1647a1;color:white;border:0;border-radius:12px;padding:.85rem 1rem;font:inherit;font-weight:650}button:disabled{opacity:.6}#status{min-height:3em}</style></head><body><main><p>VERI · PILOTO PRIVADO</p><h1>Prueba de acceso</h1><p>Verifica la llave de acceso que ya usas en Veri. Esta prueba no abre ni cambia tu sesión habitual, ni muestra fotos.</p><button id="start" type="button" disabled>Probar mi passkey</button><p id="status" role="status">Si no aparece el botón activo, abre el enlace original en tu navegador.</p></main><script>(() => {
+  "use strict";
+  const el = id => document.getElementById(id);
+  const button = el("start"), status = el("status");
+  const ticket = location.hash.slice(1);
+  if (location.hash) history.replaceState(null, "", location.pathname);
+  if (window.top !== window.self || !/^[a-f0-9]{64}$/.test(ticket)) {
+    status.textContent = "Abre el enlace personal completo que recibiste.";
+    return;
+  }
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    status.textContent = "Abre el enlace en el Chrome o Edge donde ya usas la passkey de Veri.";
+    return;
+  }
+  const api = "https://vgnpwlwkpxcumiqfmbti.supabase.co/functions/v1/veri-owner-passkey-pilot";
+  function decode(s) {return Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));}
+  function encode(b) {return btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");}
+  async function request(data) {
+    const res = await fetch(api,{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",credentials:"omit",body:JSON.stringify({...data,ticket})});
+    if (!res.ok) throw new Error("request");
+    return res.json();
+  }
+  button.disabled = false;
+  button.onclick = async () => {
+    button.disabled = true;
+    status.textContent = "Preparando la verificación…";
+    try {
+      const {options,id} = await request({action:"options"});
+      const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON
+        ? PublicKeyCredential.parseRequestOptionsFromJSON(options)
+        : {...options,challenge:decode(options.challenge),allowCredentials:options.allowCredentials.map(k=>({...k,id:decode(k.id)}))};
+      status.textContent = "Confirma con la passkey de Veri en tu dispositivo.";
+      const credential = await navigator.credentials.get({publicKey});
+      if (!credential) throw new Error("cancelled");
+      const r = credential.response;
+      const proof = credential.toJSON ? credential.toJSON() : {id:credential.id,rawId:encode(credential.rawId),type:credential.type,clientExtensionResults:credential.getClientExtensionResults(),response:{authenticatorData:encode(r.authenticatorData),clientDataJSON:encode(r.clientDataJSON),signature:encode(r.signature),userHandle:r.userHandle?encode(r.userHandle):undefined}};
+      const checked = await request({action:"verify",id,credential:proof});
+      if (!checked.verified) throw new Error("verify");
+      status.textContent = "Passkey verificada. La prueba terminó; ya puedes cerrar esta página.";
+      button.textContent = "Prueba completada";
+    } catch (e) {
+      status.textContent = e.name === "NotAllowedError" ? "No se completó la confirmación. Puedes intentarlo otra vez en este mismo navegador." : "No se pudo verificar. Si el enlace venció, pide uno nuevo.";
+      button.disabled = false;
+    }
+  };
+})();
+</script></body></html>
