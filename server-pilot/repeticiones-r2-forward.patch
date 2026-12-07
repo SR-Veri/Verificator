@@ -1,0 +1,91 @@
+--- a/index.html
++++ b/index.html
+@@ -17,4 +17,5 @@
+ <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+ <link rel="preconnect" href="https://unpkg.com" crossorigin>
++<script src="./server-pilot/forward-repeticiones.js"></script>
+ <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
+ <script src="https://unpkg.com/@simplewebauthn/browser@13.2.2/dist/bundle/index.umd.min.js" defer></script>
+@@ -8412,4 +8413,6 @@
+ }
+ function logout(){
++  window.veriR2Forward?.clear();
++  veriPhotoUrlCache.clear();
+   localStorage.removeItem('vp_session');
+   sessionStorage.removeItem('vp_admin_unlocked');
+@@ -9509,4 +9512,5 @@
+ function revBlobTouch(path){ const o=revBlobCache.get(path); if(o){ revBlobCache.delete(path); revBlobCache.set(path,o); } return o||''; }
+ async function revTierUrl(path,w,q){
++  if(window.veriR2Forward?.isPath(path)) return await refreshVeriPhotoUrl(path);
+   if(!path||revTxOK===false) return '';
+   const k=path+'|'+w; if(revTierCache.has(k)) return revTierCache.get(k);
+@@ -9614,5 +9618,8 @@
+ if(!window.__revResize){ window.__revResize=true; window.addEventListener('resize',()=>{ const i=document.querySelector('[data-review-inline-image]'); if(i) revFit(i); }); }
+ async function revEnsureUrls(paths){
+-  const need=[...new Set(paths.filter(p=>p&&!veriPhotoUrlCache.has(p)))];
++  const pending=[...new Set(paths.filter(p=>p&&!veriPhotoUrlCache.has(p)))];
++  const forward=pending.filter(p=>window.veriR2Forward?.isPath(p));
++  await Promise.all(forward.map(p=>refreshVeriPhotoUrl(p).catch(()=>'')));
++  const need=pending.filter(p=>!window.veriR2Forward?.isPath(p));
+   if(!need.length) return;
+   try{
+@@ -10136,5 +10143,5 @@
+   try{
+     const done=state.repPurged||(state.repPurged=new Set());
+-    const due=(state.repetitionPhotos||[]).filter(f=>f.path && !done.has(String(f.id)) && repPhotoExpired(f));
++    const due=(state.repetitionPhotos||[]).filter(f=>f.path && !window.veriR2Forward?.isPath(f.path) && !done.has(String(f.id)) && repPhotoExpired(f));
+     if(!due.length) return;
+     const paths=[...new Set(due.map(f=>f.path))];
+@@ -10286,4 +10293,9 @@
+ async function refreshVeriPhotoUrl(path){
+   if(!path) return '';
++  if(window.veriR2Forward?.isPath(path)){
++    const url=await window.veriR2Forward.read(path,state.session,state.tab==='rep');
++    if(url) veriPhotoUrlCache.set(path,url);
++    return url;
++  }
+   const {data,error}=await veriStorageClient().storage.from('veri-repetition-photos').createSignedUrl(path,3600);
+   if(error) throw error;
+@@ -10318,10 +10330,8 @@
+   if(!(opts&&opts.skipSave)) saveRepPhotoToDevice(file, repId);
+   if(file.size>30*1024*1024) throw new Error('La foto debe pesar menos de 30 MB.');
+-  // Siempre se sube el File original, sin compresión ni redimensionado (también en Modo Lite).
+-  const src=file;
+-  const path=`${normalize(state.session||'anon')}/${repId}/${Date.now()}-${(src.name||file.name||'foto.jpg').replace(/[^a-zA-Z0-9._-]/g,'_')}`;
+-  const {error}=await veriStorageClient().storage.from('veri-repetition-photos').upload(path,src,{upsert:false,contentType:src.type||file.type,cacheControl:'3600'});
+-  if(error) throw error;
+-  try{await refreshVeriPhotoUrl(path);}catch(e){console.warn('La foto se subió, pero no se pudo crear su vista previa firmada.',e);}
++  // Las nuevas fotos no vuelven a Supabase Storage, incluso si falla R2.
++  if(!window.veriR2Forward) throw new Error('No se cargó el acceso a R2. Conserva la foto y vuelve a intentar.');
++  const path=await window.veriR2Forward.write(file,repId,state.session,opts?.op);
++  try{await refreshVeriPhotoUrl(path);}catch(_){}
+   return path;
+ }
+@@ -11900,5 +11910,5 @@
+         // Se borra el archivo del Storage (si falla, el registro ya no existe y no estorba)
+         if(path){
+-          try{ const {error}=await veriStorageClient().storage.from('veri-repetition-photos').remove([path]); if(error) console.warn('No se pudo borrar el archivo descartado',error); }catch(e2){ console.warn(e2); }
++          try{ const {error}=window.veriR2Forward?.isPath(path)?{}:await veriStorageClient().storage.from('veri-repetition-photos').remove([path]); if(error) console.warn('No se pudo borrar el archivo descartado',error); }catch(e2){ console.warn(e2); }
+           veriPhotoUrlCache.delete(path); try{ revBlobCache.delete(path); }catch(_){}
+         }
+@@ -12149,5 +12159,5 @@
+ function repDbMine(){ const me=normalize(state.session||''); return repDbTx('readonly',s=>s.getAll()).then(a=>(a||[]).filter(x=>x.owner===me)).catch(()=>[]); }
+ function repDraftSave(c){ if(!c) return; if(!c.files.length) return repDbDel(c.id); const r=state.repeticiones.find(x=>String(x.id)===String(c.id)); return repDbPut('draft',c.id,{items:c.files.map(repRecItem),name:(r&&(r.nombreProducto||r.codigoProducto))||'Producto'}); }
+-function repRecItem(i){ return {file:i.file,name:i.file&&i.file.name||'',type:i.file&&i.file.type||'',path:i.path||null,saved:!!i.saved}; }
++function repRecItem(i){ return {file:i.file,name:i.file&&i.file.name||'',type:i.file&&i.file.type||'',path:i.path||null,op:i.op||null,saved:!!i.saved}; }
+ function repJobPersist(job){ return repDbPut('upload',job.id,{items:job.items.map(repRecItem),name:job.name,total:job.total,replace:job.replace||[]}); }
+ async function repItemFromRec(x){
+@@ -12160,5 +12170,5 @@
+     const name=x.name||f.name||('foto.'+(type.includes('png')?'png':type.includes('heic')?'heic':'jpg'));
+     const file=new File([buf],name,{type});
+-    return {file,url:URL.createObjectURL(file),thumb:null,path:x.path||null,saved:!!x.saved};
++    return {file,url:URL.createObjectURL(file),thumb:null,path:x.path||null,op:x.op||null,saved:!!x.saved};
+   }catch(e){ console.warn('repItemFromRec',e); return null; }
+ }
+@@ -12359,5 +12369,5 @@
+       const it=job.items[i];
+       if(state.repUploads[key]!==job) return;
+-      if(!it.path){ it.path=await withRetry(()=>uploadVeriPhoto(it.file, r.id, {skipSave:true})); repJobPersist(job); }     // cada archivo se sube una sola vez
++      if(!it.path){ if(!it.op){it.op=crypto.randomUUID();await repJobPersist(job);} it.path=await withRetry(()=>uploadVeriPhoto(it.file, r.id, {skipSave:true,op:it.op})); await repJobPersist(job); }     // cada archivo se sube una sola vez
+       if(!it.saved){
+         const oldId=job.replace[i];
