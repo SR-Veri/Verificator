@@ -1,61 +1,54 @@
-<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-pYm6Xc0rg77+qT451Km1a/oPbvESWrH+qjxRhKmAbhc='; style-src 'unsafe-inline'; connect-src https://vgnpwlwkpxcumiqfmbti.supabase.co https://veri-r2-owner-sample.ssalgadoroa.workers.dev; img-src blob:; base-uri 'none'; form-action 'none'"><title>Veri · Prueba de acceso</title><style>body{font:1rem/1.5 system-ui,sans-serif;margin:0;background:#f6f8fb;color:#142234}main{max-width:38em;margin:10vh auto;padding:2rem}h1{line-height:1.15}button{background:#1647a1;color:white;border:0;border-radius:12px;padding:.85rem 1rem;font:inherit;font-weight:650}button:disabled{opacity:.6}#status{min-height:3em}</style></head><body><main><p>VERI · PILOTO PRIVADO</p><h1>Prueba de acceso</h1><p>Prueba una subida con la llave de acceso que ya usas en Veri. Solo se envía una imagen ficticia al bucket privado de pruebas.</p><button id="start" type="button" disabled>Probar mi passkey y subir la imagen ficticia</button><p id="status" role="status">Si no aparece el botón activo, abre el enlace original en tu navegador.</p></main><script>(() => {
-  "use strict";
-  const el = id => document.getElementById(id);
-  const button = el("start"), status = el("status");
-  const ticket = location.hash.slice(1);
-  if (location.hash) history.replaceState(null, "", location.pathname);
-  if (window.top !== window.self || !/^[a-f0-9]{64}$/.test(ticket)) {
-    status.textContent = "Abre el enlace personal completo que recibiste.";
-    return;
-  }
-  if (!window.PublicKeyCredential || !navigator.credentials) {
-    status.textContent = "Abre el enlace en el Chrome o Edge donde ya usas la passkey de Veri.";
-    return;
-  }
-  const api = "https://vgnpwlwkpxcumiqfmbti.supabase.co/functions/v1/veri-owner-r2-pilot";
-  function decode(s) {return Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")),c=>c.charCodeAt(0));}
-  function encode(b) {return btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");}
-  async function request(data) {
-    const res = await fetch(api,{method:"POST",headers:{"Content-Type":"application/json"},cache:"no-store",credentials:"omit",body:JSON.stringify({...data,ticket})});
-    if (!res.ok) throw new Error("request");
-    return res.json();
-  }
-  button.disabled = false;
-  button.onclick = async () => {
-    button.disabled = true;
-    status.textContent = "Preparando la verificación…";
-    let verified = false;
-    try {
-      const {options,id} = await request({action:"options"});
-      const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON
-        ? PublicKeyCredential.parseRequestOptionsFromJSON(options)
-        : {...options,challenge:decode(options.challenge),allowCredentials:options.allowCredentials.map(k=>({...k,id:decode(k.id)}))};
-      status.textContent = "Confirma con la passkey de Veri en tu dispositivo.";
-      const credential = await navigator.credentials.get({publicKey});
-      if (!credential) throw new Error("cancelled");
-      const r = credential.response;
-      const proof = credential.toJSON ? credential.toJSON() : {id:credential.id,rawId:encode(credential.rawId),type:credential.type,clientExtensionResults:credential.getClientExtensionResults(),response:{authenticatorData:encode(r.authenticatorData),clientDataJSON:encode(r.clientDataJSON),signature:encode(r.signature),userHandle:r.userHandle?encode(r.userHandle):undefined}};
-      const checked = await request({action:"verify",id,credential:proof});
-      if (!checked.verified || !/^[a-f0-9]{64}$/.test(checked.photoGrant || "")) throw new Error("verify");
-      verified = true;
-      status.textContent = "Passkey verificada. Subiendo la imagen ficticia a R2…";
-      const expected = decode("iVBORw0KGgoAAAANSUhEUgAAALQAAABQCAIAAAA/esjxAAAEYElEQVR42u3db0wTZwDH8ed6LZOWqV22oFPRCmgorspkdBSqFEREFOIYUds5ZzRsixvT6CKKi2zdhNS4NYoEQRMjUzcdL+aGocaiDBpgtavU2m5QmJiQZdExddMapcUXt1wY5fqHuGTrfp9XcH3u7kn7zXMHyQH1jERBAMbCw1sAiAMQByAOQByAOABxAOIAxAHhju//5ZM9J/AehTF1vAYrB/wDK0cwfcF/UTDXBKwcgDgAcQDiAMQBiAMQByAOQByAOABxACAOQByAOABxAOIAxAGIAxAHhC3+kzpQeelmV1//56e/Zb5tOK7fU1FlaKi1dDmYLU0X2qqPfjHgaLZ0OSiKihIJd398wNRp/bnLIJmfwx7Hd4CmaIW6KC9KJCyvPHSx9XuuCTA7kmHCF9Bl2gNWm9P/udiv/9pxrEk+HSWq/KyuyWgihKxbvVL30TZZ2is3bw0ijtCcbzYVv1HExCESRk5/PtrudD189Ch/7Tsjh7FbpHNjD+v3KHNfH3WcUQNWaUrWFOauXLM5VjKjvqbi5Ww11wRG7nhQtyurYGPAc43a0XfLvIS4E3U6Jo5lWem1x85kZ6Se/KoRl5XQdFpsL0jn8GmaELI4/SVjS4f/8c7uvqnRzwUcIBZPOnK8wev1Dvzyq1g8KZiZOH7qjZk+NaRzcbn2Y+/QkIcQEhk5QSicUP/lNzlZabjnCJnH4718xZ6clEgIWapSnLvQ6n+8SpnS2m4JOKCnt//rc82EkPxclcHYFsxMFimS7c6ekM7FRZm6sEyrJ4RkLpIbWzpdfTdipk2JEAhwWQmZwWhakpHacdmWnJS4ffc+QkiEQHD2VBXzqnZfjfkHO7NFIODHz56pyHnN9yBjDpDETHu3WFMwYvEv21YsT5YdPnam0dAyckeKou7+ce+90kquQ3Gd0XeST0VEJMkSWtstTUbT8iXKedL4/FzVlOhnFfIFl9rMiCM0xpaOtzasliVevHqte8jj8X85L3lToy5crq+p57oDYAeIhJFHq7QlO/beGrzNDvtkf23wtw7sobzeYZrmeTxePk0z1wv/O0rnxjaerqZpXqxkxuK89cwSkpOZ9j+J40n+KHvn7p9u9wNN0YrG898FHHypzfzi/ISAAyiKqt7/waG6U5YrjnFPjD2X1ebMSE9hPmOrzRlwx8Hbd673D8gXyuxOF7Ol3dylUqbgsjKuK0uzqXTrpg911b4rttlq1+pq2JE9fTekCXE8HmedzAD1q3mZSrl48sT16oJ7991rN74/jlmx59pR/qm+onTL2+sIIVt2VnJNktky7B0mhGwt0xXmZ7O3LG73g5u//T4nbla363rYx0H5/zukzBOVeFY2/ATzyeI3pIA4AHEA4gDEAYgDEAcgDkAcgDgAcQAgDkAcgDgAcQDiAMQBiAMQByAOQBwAiAMQByAOQByAOABxwL9cUA9S4/9SY+UA+JsAT9kDVg4AxAGIAxAHIA5AHIA4AHEA4oAw9hj10tqJ2DhxZwAAAABJRU5ErkJggg==");
-      const put=await fetch("https://veri-r2-owner-sample.ssalgadoroa.workers.dev/upload-once",{method:"POST",headers:{Authorization:"Bearer "+checked.photoGrant,"Content-Type":"image/png"},body:expected,credentials:"omit",cache:"no-store"});
-      if(!put.ok) throw new Error("HTTP " + put.status);
-      const report=await put.json();
-      if(put.status!==201 || report.uploaded!==true || report.verified!==true || report.bytes!==1177)throw new Error("upload");
-      status.textContent = "Passkey verificada. Imagen ficticia subida y comprobada en R2.";
-      button.textContent = "Prueba completada";
-    } catch (e) {
-      if (verified) {
-        const detail = /^HTTP [1-5]\d\d$/.test(e.message) ? " (" + e.message + ")" : "";
-        status.textContent = "Passkey verificada, pero la imagen de prueba no se pudo guardar" + detail + ". Avísame sin compartir códigos.";
-        button.textContent = "Subida de prueba pendiente";
-      } else {
-        status.textContent = e.name === "NotAllowedError" ? "Se canceló la confirmación. Puedes intentarlo otra vez." : "No se pudo iniciar o verificar el acceso. Es posible que el enlace ya se haya usado.";
-        button.disabled = false;
-      }
-    }
-  };
-})();
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'sha256-jrdEDWTwWqgnERKNd16BaHkltrN9JaFkVmSiJuYqRjk=';style-src 'unsafe-inline';connect-src https://mdcuzciyjrsuqcfswewu.supabase.co https://veri-r2-owner-sample.ssalgadoroa.workers.dev;img-src blob:;base-uri 'none';form-action 'none'"><title>Veri · Prueba con PIN</title><style>body{margin:0;background:#f3f5fa;color:#132039;font:16px/1.5 system-ui,sans-serif}main{max-width:430px;margin:8vh auto;background:white;padding:26px;border-radius:18px}h1{line-height:1.2}fieldset{padding:0;border:0;margin:0}input,label{display:block}input,button{font:inherit;box-sizing:border-box;margin:5px 0 14px;padding:10px;width:100%;border:1px solid #758595;border-radius:8px}button{background:#174590;color:white;border:0}button:disabled{opacity:.6}img{max-width:100%}[hidden]{display:none!important}</style></head><body><main><p>VERI · ENTORNO DE PRUEBA</p><h1>Prueba de ingreso con PIN</h1><p>Esto no cambia tu cuenta de Veri. Vas a usar la cuenta de prueba LC02-PILOTO con una imagen ficticia.</p><form id="f" autocomplete="off"><fieldset id="fields" disabled><label>PIN temporal de prueba<input id="pin1" type="password" inputmode="numeric" autocomplete="new-password" maxlength="6" required></label><label id="confirm">Confirma ese PIN<input id="pin2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="6" required></label><button type="submit" id="submit">Crear PIN y probar</button></fieldset></form><p id="status" role="status">Para empezar, abre el enlace completo que te compartió Santiago.</p><img id="img" alt="Imagen ficticia guardada en R2" hidden></main><script>
+const api="https://mdcuzciyjrsuqcfswewu.supabase.co/functions/v1/veri-pin-lc-pilot";
+const photo="https://veri-r2-owner-sample.ssalgadoroa.workers.dev/pin-pilot";
+const el=id=>document.getElementById(id);
+const code="LC02-PILOTO";
+let invite=location.hash.slice(1);
+if(location.hash)history.replaceState(null,"",location.pathname+location.search);
+let didActivate=false;
+const form=el("f"),controls=el("fields"),status=el("status"),first=el("pin1"),second=el("pin2"),label=el("confirm"),image=el("img");
+if(window.top===window.self && /^[a-f0-9]{64}$/.test(invite)){
+ controls.disabled=false;status.textContent="Crea un PIN de prueba que no uses en Veri ni en otros servicios.";
+ form.onsubmit=async event=>{
+  event.preventDefault();
+  const pin=first.value,confirm=second.value;
+  form.reset();
+  if(!/^\d{6}$/.test(pin)||(!didActivate&&pin!==confirm)){status.textContent="Escribe el mismo PIN de prueba de seis números en ambos campos.";return;}
+  controls.disabled=true;
+  let ses=null;
+  let stage="activación";
+  try{
+   const request=(path,body,token)=>fetch(api+"/"+path,{method:body===undefined?"GET":"POST",headers:{...(body===undefined?{}:{"Content-Type":"application/json"}),...(token?{Authorization:"Bearer "+token}:{})},body:body===undefined?undefined:JSON.stringify(body),credentials:"omit",cache:"no-store",redirect:"error"});
+   if(!didActivate){
+    status.textContent="Creando el PIN de prueba…";
+    const a=await request("enroll",{code,pin,invite});
+    if(!a.ok||!(await a.json()).ok)throw Error("enroll");
+    didActivate=true;invite="";label.hidden=true;second.required=false;el("submit").textContent="Volver a probar el PIN";
+   }
+   stage="ingreso";
+   status.textContent="Verificando el ingreso por PIN…";
+   const signed=await request("login",{code,pin});
+   if(!signed.ok)throw Error("login");
+   ses=(await signed.json()).token;
+   if(!/^[a-f0-9]{64}$/.test(ses))throw Error("session");
+   stage="permisos";
+   const check=await request("review",undefined,ses);
+   if(check.status!==403)throw Error("review");
+   stage="foto";
+   status.textContent="Ingresaste por PIN. Guardando y abriendo una imagen ficticia en R2…";
+   const file=await fetch(photo,{method:"POST",headers:{Authorization:"Bearer "+ses},credentials:"omit",cache:"no-store"});
+   if(!file.ok||file.headers.get("Content-Type")!=="image/png")throw Error("photo");
+   const data=await file.blob();
+   if(data.size!==1177)throw Error("size");
+   const url=URL.createObjectURL(data);
+   try{image.src=url;await image.decode();image.hidden=false;}finally{URL.revokeObjectURL(url);}
+   await request("logout",{},ses);ses=null;
+   status.textContent="Prueba completa: ingreso con PIN, imagen guardada y abierta desde R2, Revisión bloqueada.";
+   el("submit").textContent="Prueba completada";
+  }catch(e){
+   status.textContent="La prueba no terminó en " + stage + ". No compartas tu PIN; avisa a Santiago qué parte falló.";
+   controls.disabled=false;
+  }finally{if(ses)try{await fetch(api+"/logout",{method:"POST",headers:{Authorization:"Bearer "+ses,"Content-Type":"application/json"},body:"{}",cache:"no-store",credentials:"omit"});}catch{}}
+ };
+}
 </script></body></html>
