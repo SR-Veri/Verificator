@@ -1,4 +1,4 @@
-<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ptBISmmwwLQAjvbtmZqV249zl+vafZ7sn6uf0UvNbNQ='; style-src 'unsafe-inline'; connect-src https://vgnpwlwkpxcumiqfmbti.supabase.co https://veri-r2-owner-sample.ssalgadoroa.workers.dev; img-src blob:; base-uri 'none'; form-action 'none'"><title>Veri · Prueba de acceso</title><style>body{font:1rem/1.5 system-ui,sans-serif;margin:0;background:#f6f8fb;color:#142234}main{max-width:38em;margin:10vh auto;padding:2rem}h1{line-height:1.15}button{background:#1647a1;color:white;border:0;border-radius:12px;padding:.85rem 1rem;font:inherit;font-weight:650}button:disabled{opacity:.6}#status{min-height:3em}</style></head><body><main><p>VERI · PILOTO PRIVADO</p><h1>Prueba de acceso</h1><p>Verifica la llave de acceso que ya usas en Veri. Esta prueba no abre ni cambia tu sesión habitual, ni abre fotos reales del equipo. Solo te muestra una imagen ficticia desde el R2 privado de pruebas.</p><button id="start" type="button" disabled>Probar mi passkey y abrir la foto</button><p id="status" role="status">Si no aparece el botón activo, abre el enlace original en tu navegador.</p><img id="sample" hidden alt="Foto ficticia del piloto R2" style="max-width:100%;height:auto;border-radius:12px"></main><script>(() => {
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-xW0alSaylJ1Rjakh2jMB2e8pkhejNsr/2EqtWIDSJCM='; style-src 'unsafe-inline'; connect-src https://vgnpwlwkpxcumiqfmbti.supabase.co https://veri-r2-owner-sample.ssalgadoroa.workers.dev; img-src blob:; base-uri 'none'; form-action 'none'"><title>Veri · Prueba de acceso</title><style>body{font:1rem/1.5 system-ui,sans-serif;margin:0;background:#f6f8fb;color:#142234}main{max-width:38em;margin:10vh auto;padding:2rem}h1{line-height:1.15}button{background:#1647a1;color:white;border:0;border-radius:12px;padding:.85rem 1rem;font:inherit;font-weight:650}button:disabled{opacity:.6}#status{min-height:3em}</style></head><body><main><p>VERI · PILOTO PRIVADO</p><h1>Prueba de acceso</h1><p>Verifica la llave de acceso que ya usas en Veri. Esta prueba no abre ni cambia tu sesión habitual, ni abre fotos reales del equipo. Solo te muestra una imagen ficticia desde el R2 privado de pruebas.</p><button id="start" type="button" disabled>Probar mi passkey y abrir la foto</button><p id="status" role="status">Si no aparece el botón activo, abre el enlace original en tu navegador.</p><img id="sample" hidden alt="Foto ficticia del piloto R2" style="max-width:100%;height:auto;border-radius:12px"></main><script>(() => {
   "use strict";
   const el = id => document.getElementById(id);
   const button = el("start"), status = el("status");
@@ -24,6 +24,7 @@
   button.onclick = async () => {
     button.disabled = true;
     status.textContent = "Preparando la verificación…";
+    let verified = false;
     try {
       const {options,id} = await request({action:"options"});
       const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON
@@ -35,10 +36,12 @@
       const r = credential.response;
       const proof = credential.toJSON ? credential.toJSON() : {id:credential.id,rawId:encode(credential.rawId),type:credential.type,clientExtensionResults:credential.getClientExtensionResults(),response:{authenticatorData:encode(r.authenticatorData),clientDataJSON:encode(r.clientDataJSON),signature:encode(r.signature),userHandle:r.userHandle?encode(r.userHandle):undefined}};
       const checked = await request({action:"verify",id,credential:proof});
-      if (!checked.verified) throw new Error("verify");
+      if (!checked.verified || !/^[a-f0-9]{64}$/.test(checked.photoGrant || "")) throw new Error("verify");
+      verified = true;
       status.textContent = "Passkey verificada. Abriendo la foto de prueba desde R2…";
       const f=await fetch("https://veri-r2-owner-sample.ssalgadoroa.workers.dev/sample",{method:"POST",headers:{Authorization:"Bearer "+checked.photoGrant},credentials:"omit",cache:"no-store"});
-      if(!f.ok || f.headers.get("Content-Type")!=="image/jpeg")throw new Error("photo");
+      if(!f.ok)throw new Error("HTTP " + f.status);
+      if(f.headers.get("Content-Type")!=="image/jpeg")throw new Error("photo");
       const blob=await f.blob(); if(blob.size<16 || blob.size>262144)throw new Error("photo");
       const url=URL.createObjectURL(blob);
       try{
@@ -47,8 +50,14 @@
       } finally { URL.revokeObjectURL(url); }
       button.textContent = "Prueba completada";
     } catch (e) {
-      status.textContent = e.message==="photo" || e.name==="TypeError" ? "No se pudo cargar la foto. Si ya confirmaste la passkey, avísame y reviso R2." : e.name === "NotAllowedError" ? "No se completó la confirmación. Puedes intentarlo otra vez en este mismo navegador." : "No se pudo verificar. Si el enlace venció, pide uno nuevo.";
-      button.disabled = false;
+      if (verified) {
+        const detail = /^HTTP [1-5]\d\d$/.test(e.message) ? " (" + e.message + ")" : "";
+        status.textContent = "Passkey verificada, pero la foto de prueba no se pudo abrir" + detail + ". Avísame sin compartir códigos.";
+        button.textContent = "Prueba de foto pendiente";
+      } else {
+        status.textContent = e.name === "NotAllowedError" ? "Se canceló la confirmación. Puedes intentarlo otra vez." : "No se pudo iniciar o verificar el acceso. Es posible que el enlace ya se haya usado.";
+        button.disabled = false;
+      }
     }
   };
 })();
