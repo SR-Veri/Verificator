@@ -1,0 +1,50 @@
+<!doctype html><html lang="es">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-zWJQHk4cp9iOLgIT/faXGuPyTzo6VPxXZcxIaHatgm8='; connect-src https://veri-team-gateway.ssalgadoroa.workers.dev; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Veri · Crear un PIN nuevo</title>
+<style>body{background:#f3f5fa;color:#172235;margin:0;font:16px/1.5 system-ui,sans-serif}main{max-width:420px;margin:8vh auto;padding:28px;background:white;border-radius:20px}h1{line-height:1.15}label,button,input{display:block;font:inherit;width:100%;box-sizing:border-box}input{padding:12px;border:1px solid #778495;border-radius:9px;margin:4px 0 18px}button{background:#174590;color:white;border:0;border-radius:9px;padding:13px}button:disabled{opacity:.6}fieldset{padding:0;border:0}</style>
+<meta name="veri-activation-route" content="https://veri-team-gateway.ssalgadoroa.workers.dev/activate">
+</head>
+<body><main><p>VERI · ACCESO</p><h1>Crea un PIN nuevo</h1>
+<p>Usa seis números. No tienes que registrar una passkey ni compartir tu PIN con nadie.</p>
+<form id="pin" autocomplete="off"><fieldset disabled>
+<label>PIN nuevo<input id="one" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="new-password" required></label>
+<label>Confirma tu PIN<input id="two" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="new-password" required></label>
+<button type="submit">Guardar PIN</button></fieldset></form><p role="status" id="status">Abre el enlace personal completo que te compartió un administrador. No compartas tu PIN ni el enlace.</p>
+</main><script>
+// Activation link secrets must arrive in the fragment, never in URL query parameters.
+function inviteFrom(fragment) {
+  const p=new URLSearchParams(fragment.startsWith('#')?fragment.slice(1):fragment);
+  if(p.getAll('code').length!==1||p.getAll('invite').length!==1)return null;
+  const code=p.get('code'),invite=p.get('invite');
+  return /^[A-Z0-9][A-Z0-9_-]{0,31}$/.test(code)&&/^[a-f0-9]{64}$/.test(invite)?{code,invite}:null;
+}
+function pinUsable(a,b){
+  return typeof a==='string'&&/^\d{6}$/.test(a)&&a===b&&!/^([0-9])\1{5}$/.test(a)&&!['123456','654321','123123','121212'].includes(a);
+}
+if(typeof document!=='undefined'){
+  let ticket=inviteFrom(location.hash);
+  if(location.hash)history.replaceState(null,'',location.pathname);
+  const form=document.getElementById('pin'),controls=form.querySelector('fieldset');
+  const status=document.getElementById('status'),one=document.getElementById('one'),two=document.getElementById('two');
+  const route=document.querySelector('meta[name="veri-activation-route"]')?.content;
+  // Check the exact production gateway before allowing an activation.
+  const safeRoute=typeof route==='string'&&route==='https://veri-team-gateway.ssalgadoroa.workers.dev/activate';
+  if(ticket&&safeRoute&&window.top===window.self){
+    controls.disabled=false;status.textContent='';
+    form.onsubmit=async event=>{
+      event.preventDefault();const pin=one.value,confirm=two.value;form.reset();
+      if(!pinUsable(pin,confirm)){status.textContent='Usa el mismo PIN de seis números en ambos campos. Evita secuencias fáciles.';return;}
+      controls.disabled=true;status.textContent='Guardando tu PIN…';
+      try{
+        const res=await fetch(route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...ticket,pin}),cache:'no-store',credentials:'omit',redirect:'error'});
+        if(!res.ok || (await res.json()).ok!==true)throw new Error('No confirmado');
+        ticket=null;status.textContent='PIN guardado. Ya puedes volver a Veri e iniciar sesión con tu PIN nuevo.';
+      }catch{status.textContent='No se pudo confirmar el cambio. Si el enlace venció, pide uno nuevo.';controls.disabled=false;}
+    };
+  }
+}
+
+</script></body></html>
