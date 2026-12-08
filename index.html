@@ -16,6 +16,93 @@
 <link rel="preconnect" href="https://api.groq.com" crossorigin>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="preconnect" href="https://unpkg.com" crossorigin>
+<script>
+(() => {
+ const gate='https://veri-team-gateway.ssalgadoroa.workers.dev';
+ const worker='https://veri-photos-api.ssalgadoroa.workers.dev';
+ const isPath=p=>typeof p==='string'&&p.startsWith('r2:forward-v3/');
+ let current=null,prompting=null;
+ const urls=new Map(), ids=new WeakMap();
+ const auth=(method,body,token)=>fetch(gate+'/'+method,{method:body?'POST':'GET',headers:{...(body?{'Content-Type':'application/json'}:{}),...(token?{Authorization:'Bearer '+token}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'omit',redirect:'error'});
+ function ask(code){
+  const d=document.createElement('dialog'),form=document.createElement('form');
+  const title=document.createElement('h2');title.textContent='Fotos de Veri';
+  const note=document.createElement('p');note.textContent='Ingresa el PIN nuevo de Veri para guardar o ver fotos de R2.';
+  const pin=document.createElement('input');pin.type='password';pin.inputMode='numeric';pin.autocomplete='current-password';pin.required=true;pin.pattern='[0-9]{6}';pin.maxLength=6;pin.setAttribute('aria-label','PIN nuevo de Veri');
+  const error=document.createElement('p');error.setAttribute('role','status');
+  const accept=document.createElement('button');accept.type='submit';accept.textContent='Conectar fotos';
+  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancelar';
+  form.append(title,note,pin,error,accept,cancel);d.append(form);document.body.append(d);
+  return new Promise((resolve,reject)=>{
+   let finished=false;d.addEventListener('close',()=>{pin.value='';d.remove();if(!finished)reject(new Error('No se conectó R2; vuelve a iniciar sesión para guardar la foto'));});
+   cancel.onclick=()=>d.close();
+   form.onsubmit=async ev=>{
+    ev.preventDefault();accept.disabled=true;
+    const secret=pin.value;pin.value='';
+    try{
+     const r=await auth('login',{code,pin:secret});if(!r.ok)throw Error('El PIN no se pudo verificar');
+     const s=await r.json();if(!/^[a-f0-9]{64}$/.test(s.token||''))throw Error('Sesión no válida');
+     const check=await auth('me',undefined,s.token);
+     if(!check.ok||(await check.json()).code!==code)throw Error('La cuenta no coincide');
+     if(!d.open){await auth('logout',{},s.token);return;}
+     finished=true;resolve({code,token:s.token,expires:Date.now()+27*60*1000});d.close();
+    }catch(e){if(d.open)error.textContent=e.message||'No se pudo conectar el ingreso seguro';}
+    finally{accept.disabled=false;}
+   };
+   d.showModal();
+  });
+ }
+ const codeOf=s=>String(s||'').trim().toUpperCase();
+ async function clear(){
+  const old=current;current=null;
+  for(const u of urls.values())URL.revokeObjectURL(u);urls.clear();
+  if(old)await auth('logout',{},old.token).catch(()=>{});
+ }
+ async function session(code,prompt){
+  code=codeOf(code);if(!/^[A-Z0-9][A-Z0-9_-]{0,31}$/.test(code))throw Error('Inicia sesión en Veri');
+  if(current&&current.code===code&&current.expires>Date.now())return current.token;
+  if(!prompt)return null;
+  if(current&&current.code!==code)await clear();
+  if(!prompting)prompting=ask(code).finally(()=>{prompting=null;});
+  const s=await prompting;if(s.code!==code)throw Error('La cuenta cambió; vuelve a intentar');
+  current=s;return current.token;
+ }
+ async function request(route,code,prompt,options){
+  for(let i=0;i<2;i++){
+   const s=await session(code,prompt);if(!s)return null;
+   const r=await fetch(worker+route,{...options,headers:{...options.headers,Authorization:'Bearer '+s},credentials:'omit',cache:'no-store',redirect:'error'});
+   if(r.ok)return r;
+   if(r.status===401){await clear();if(!prompt)return null;continue;}
+   const msg=await r.json().catch(()=>null);
+   throw Error(msg?.error||'No se pudo guardar en R2. Conserva la foto y vuelve a intentar.');
+  }throw Error('No se pudo iniciar la sesión para R2');
+ }
+ function operation(file,rep,provided){
+  if(provided)return provided;
+  let v=ids.get(file);if(!v){v=new Map();ids.set(file,v);}if(!v.has(rep))v.set(rep,crypto.randomUUID());return v.get(rep);
+ }
+ window.veriR2Forward=Object.freeze({isPath,clear,connect:code=>session(code,true),
+  async write(file,rep,code,op){
+   const p=new URLSearchParams({rep:String(rep),op:operation(file,String(rep),op)});
+   const r=await request('/forward-upload?'+p,code,true,{method:'PUT',body:file,headers:{'Content-Type':file.type}});
+   const v=await r.json();if(!isPath(v.path))throw Error('R2 no confirmó la ruta de la foto');
+   return v.path;
+  },
+  async read(path,code,prompt=false){
+   if(!isPath(path))return '';
+   const normalized=codeOf(code);
+   if((current?.code!==normalized||current.expires<=Date.now())&&urls.size)await clear();
+   const k=normalized+'|'+path;if(urls.has(k))return urls.get(k);
+   const r=await request('/forward-read?'+new URLSearchParams({key:path.slice(3)}),normalized,prompt,{method:'GET'});if(!r)return '';
+   const blob=await r.blob();if(!blob.type.startsWith('image/'))throw Error('Archivo de R2 no válido');
+   const value=URL.createObjectURL(blob);urls.set(k,value);
+   if(urls.size>48){const first=urls.keys().next().value;URL.revokeObjectURL(urls.get(first));urls.delete(first);}
+   return value;
+  }
+ });
+})();
+
+</script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
 <script src="https://unpkg.com/@simplewebauthn/browser@13.2.2/dist/bundle/index.umd.min.js" defer></script>
 <style>
@@ -8411,6 +8498,8 @@ async function sha256Hex(str){
   return Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,'0')).join('');
 }
 function logout(){
+  window.veriR2Forward?.clear();
+  veriPhotoUrlCache.clear();
   localStorage.removeItem('vp_session');
   sessionStorage.removeItem('vp_admin_unlocked');
   state.session = null; state.tab='home'; state.repReviewHistory=null;
@@ -9508,6 +9597,7 @@ function revPrePaint(){
 }
 function revBlobTouch(path){ const o=revBlobCache.get(path); if(o){ revBlobCache.delete(path); revBlobCache.set(path,o); } return o||''; }
 async function revTierUrl(path,w,q){
+  if(window.veriR2Forward?.isPath(path)) return await refreshVeriPhotoUrl(path);
   if(!path||revTxOK===false) return '';
   const k=path+'|'+w; if(revTierCache.has(k)) return revTierCache.get(k);
   try{
@@ -9613,7 +9703,10 @@ function revHydrate(){
 }
 if(!window.__revResize){ window.__revResize=true; window.addEventListener('resize',()=>{ const i=document.querySelector('[data-review-inline-image]'); if(i) revFit(i); }); }
 async function revEnsureUrls(paths){
-  const need=[...new Set(paths.filter(p=>p&&!veriPhotoUrlCache.has(p)))];
+  const pending=[...new Set(paths.filter(p=>p&&!veriPhotoUrlCache.has(p)))];
+  const forward=pending.filter(p=>window.veriR2Forward?.isPath(p));
+  await Promise.all(forward.map(p=>refreshVeriPhotoUrl(p).catch(()=>'')));
+  const need=pending.filter(p=>!window.veriR2Forward?.isPath(p));
   if(!need.length) return;
   try{
     const {data,error}=await veriStorageClient().storage.from('veri-repetition-photos').createSignedUrls(need,3600);
@@ -10135,7 +10228,7 @@ async function repPurgeExpiredPhotos(){
   if(__repPurging || !state.session) return; __repPurging=true;
   try{
     const done=state.repPurged||(state.repPurged=new Set());
-    const due=(state.repetitionPhotos||[]).filter(f=>f.path && !done.has(String(f.id)) && repPhotoExpired(f));
+    const due=(state.repetitionPhotos||[]).filter(f=>f.path && !window.veriR2Forward?.isPath(f.path) && !done.has(String(f.id)) && repPhotoExpired(f));
     if(!due.length) return;
     const paths=[...new Set(due.map(f=>f.path))];
     const {error}=await veriStorageClient().storage.from('veri-repetition-photos').remove(paths);
@@ -10285,6 +10378,11 @@ function veriStorageClient(){
 function veriPhotoUrl(path){ return path ? (veriPhotoUrlCache.get(path)||'') : ''; }
 async function refreshVeriPhotoUrl(path){
   if(!path) return '';
+  if(window.veriR2Forward?.isPath(path)){
+    const url=await window.veriR2Forward.read(path,state.session,state.tab==='rep');
+    if(url) veriPhotoUrlCache.set(path,url);
+    return url;
+  }
   const {data,error}=await veriStorageClient().storage.from('veri-repetition-photos').createSignedUrl(path,3600);
   if(error) throw error;
   const url=data?.signedUrl||'';
@@ -10317,12 +10415,11 @@ async function uploadVeriPhoto(file, repId, opts){
   if(!file.type || !file.type.startsWith('image/')) throw new Error('Selecciona un archivo de imagen.');
   if(!(opts&&opts.skipSave)) saveRepPhotoToDevice(file, repId);
   if(file.size>30*1024*1024) throw new Error('La foto debe pesar menos de 30 MB.');
-  // Siempre se sube el File original, sin compresión ni redimensionado (también en Modo Lite).
-  const src=file;
-  const path=`${normalize(state.session||'anon')}/${repId}/${Date.now()}-${(src.name||file.name||'foto.jpg').replace(/[^a-zA-Z0-9._-]/g,'_')}`;
-  const {error}=await veriStorageClient().storage.from('veri-repetition-photos').upload(path,src,{upsert:false,contentType:src.type||file.type,cacheControl:'3600'});
-  if(error) throw error;
-  try{await refreshVeriPhotoUrl(path);}catch(e){console.warn('La foto se subió, pero no se pudo crear su vista previa firmada.',e);}
+  // Las nuevas fotos no vuelven a Supabase Storage, incluso si falla R2.
+  if(String(state.session||'').trim().toUpperCase()!=='SS13') throw new Error('La subida de fotos a R2 todavía no está habilitada para tu cuenta. Conserva la foto.');
+  if(!window.veriR2Forward) throw new Error('No se cargó el acceso a R2. Conserva la foto y vuelve a intentar.');
+  const path=await window.veriR2Forward.write(file,repId,state.session,opts?.op);
+  try{await refreshVeriPhotoUrl(path);}catch(_){}
   return path;
 }
 async function downloadApprovedPhoto(url, filename){
@@ -11382,7 +11479,7 @@ function bindTabEvents(){
       document.querySelectorAll('[data-retake-photo]').forEach(inp=>inp.onchange=async()=>{const file=inp.files?.[0];if(!file)return;const photo=state.repetitionPhotos.find(x=>String(x.id)===String(inp.dataset.retakePhoto));if(!photo)return;const rep=state.repeticiones.find(x=>String(x.id)===String(photo.repeticionId));if(!rep||normalize(rep.fotografo||'')!==normalize(state.session||''))return;try{const newPath=await uploadVeriPhoto(file,rep.id);const now=new Date().toISOString();await patchRepPhoto(photo.id,{foto_path:newPath,ruta_archivo:newPath,nombre_archivo:file.name,estado:'pendiente',estado_revision:'pendiente',subida_en:now,fecha_subida:now,revisada_en:null,fecha_revision:null,revisada_por:null,revisado_por:null,aprobada_en:null,eliminar_despues_de:null});photo.path=newPath;photo.nombreArchivo=file.name;photo.estado='pendiente';photo.motivo='';photo.subidaEn=now;await refreshRepPhotos();await sb(`repeticiones?id=eq.${encodeURIComponent(rep.id)}`,{method:'PATCH',body:JSON.stringify({estado:'sent',archivado:false,foto_path:newPath,foto_subida_en:now,revision_estado:'pendiente',revision_motivo:''}),headers:{'Prefer':'return=minimal'}});rep.estado='sent';rep.archivado=false;rep.fotoPath=newPath;rep.revisionEstado='pendiente';toast('Foto reemplazada y enviada nuevamente a revisión');render();}catch(e){console.error(e);toast('No se pudo reemplazar la foto.');}});
       document.querySelectorAll('[data-retake]').forEach(inp=>inp.onchange=async()=>{
         const file=inp.files&&inp.files[0]; if(!file)return; const row=state.repeticiones.find(x=>String(x.id)===String(inp.dataset.retake)); if(!row||normalize(row.fotografo||'')!==normalize(state.session||''))return;
-        try{const path=await uploadVeriPhoto(file,row.id); await insertRepPhoto(row.id,path,file.name); await patchPhotoReview(row.id,{foto_path:path,foto_subida_en:new Date().toISOString(),revision_estado:'pendiente',revision_motivo:'',revision_por:'',revision_fecha:null,estado:'sent',archivado:false}); await refreshRepPhotos(); toast('Nueva fotografía enviada para revisión'); render();}catch(e){console.error(e);toast('No se pudo subir la foto. Verifica el bucket y sus permisos en Supabase.');}
+        try{const path=await uploadVeriPhoto(file,row.id); await insertRepPhoto(row.id,path,file.name); await patchPhotoReview(row.id,{foto_path:path,foto_subida_en:new Date().toISOString(),revision_estado:'pendiente',revision_motivo:'',revision_por:'',revision_fecha:null,estado:'sent',archivado:false}); await refreshRepPhotos(); toast('Nueva fotografía enviada para revisión'); render();}catch(e){console.error(e);toast('No se pudo subir la foto a R2. Conserva el archivo y vuelve a intentar.');}
       });
     } else if(state.repView==='naming'){
       ensureBothBasesLoaded();
@@ -11899,7 +11996,7 @@ function bindTabEvents(){
         }
         // Se borra el archivo del Storage (si falla, el registro ya no existe y no estorba)
         if(path){
-          try{ const {error}=await veriStorageClient().storage.from('veri-repetition-photos').remove([path]); if(error) console.warn('No se pudo borrar el archivo descartado',error); }catch(e2){ console.warn(e2); }
+          try{ const {error}=window.veriR2Forward?.isPath(path)?{}:await veriStorageClient().storage.from('veri-repetition-photos').remove([path]); if(error) console.warn('No se pudo borrar el archivo descartado',error); }catch(e2){ console.warn(e2); }
           veriPhotoUrlCache.delete(path); try{ revBlobCache.delete(path); }catch(_){}
         }
         const rep=state.repeticiones.find(x=>String(x.id)===String(repId));
@@ -12148,7 +12245,7 @@ function repDbPut(kind,id,payload){ return repDbTx('readwrite',s=>s.put(Object.a
 function repDbDel(id){ return repDbTx('readwrite',s=>s.delete(repDbKey(id))).catch(()=>{}); }
 function repDbMine(){ const me=normalize(state.session||''); return repDbTx('readonly',s=>s.getAll()).then(a=>(a||[]).filter(x=>x.owner===me)).catch(()=>[]); }
 function repDraftSave(c){ if(!c) return; if(!c.files.length) return repDbDel(c.id); const r=state.repeticiones.find(x=>String(x.id)===String(c.id)); return repDbPut('draft',c.id,{items:c.files.map(repRecItem),name:(r&&(r.nombreProducto||r.codigoProducto))||'Producto'}); }
-function repRecItem(i){ return {file:i.file,name:i.file&&i.file.name||'',type:i.file&&i.file.type||'',path:i.path||null,saved:!!i.saved}; }
+function repRecItem(i){ return {file:i.file,name:i.file&&i.file.name||'',type:i.file&&i.file.type||'',path:i.path||null,op:i.op||null,saved:!!i.saved}; }
 function repJobPersist(job){ return repDbPut('upload',job.id,{items:job.items.map(repRecItem),name:job.name,total:job.total,replace:job.replace||[]}); }
 async function repItemFromRec(x){
   try{
@@ -12159,7 +12256,7 @@ async function repItemFromRec(x){
     if(!type) type=(u[0]===0xFF&&u[1]===0xD8)?'image/jpeg':(u[0]===0x89&&u[1]===0x50)?'image/png':(String.fromCharCode(u[4],u[5],u[6],u[7])==='ftyp'?'image/heic':'image/jpeg');
     const name=x.name||f.name||('foto.'+(type.includes('png')?'png':type.includes('heic')?'heic':'jpg'));
     const file=new File([buf],name,{type});
-    return {file,url:URL.createObjectURL(file),thumb:null,path:x.path||null,saved:!!x.saved};
+    return {file,url:URL.createObjectURL(file),thumb:null,path:x.path||null,op:x.op||null,saved:!!x.saved};
   }catch(e){ console.warn('repItemFromRec',e); return null; }
 }
 async function repRestoreFromDb(){
@@ -12358,7 +12455,7 @@ async function repUploadRun(job){
     for(let i=0;i<job.items.length;i++){
       const it=job.items[i];
       if(state.repUploads[key]!==job) return;
-      if(!it.path){ it.path=await withRetry(()=>uploadVeriPhoto(it.file, r.id, {skipSave:true})); repJobPersist(job); }     // cada archivo se sube una sola vez
+      if(!it.path){ if(!it.op){it.op=crypto.randomUUID();await repJobPersist(job);} it.path=await withRetry(()=>uploadVeriPhoto(it.file, r.id, {skipSave:true,op:it.op})); await repJobPersist(job); }     // cada archivo se sube una sola vez
       if(!it.saved){
         const oldId=job.replace[i];
         if(oldId!==undefined){
