@@ -17,91 +17,103 @@
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <link rel="preconnect" href="https://unpkg.com" crossorigin>
 <script>
-(() => {
- const gate='https://veri-team-gateway.ssalgadoroa.workers.dev';
- const worker='https://veri-photos-api.ssalgadoroa.workers.dev';
- const isPath=p=>typeof p==='string'&&p.startsWith('r2:forward-v3/');
- let current=null,prompting=null;
- const urls=new Map(), ids=new WeakMap();
- const auth=(method,body,token)=>fetch(gate+'/'+method,{method:body?'POST':'GET',headers:{...(body?{'Content-Type':'application/json'}:{}),...(token?{Authorization:'Bearer '+token}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'omit',redirect:'error'});
- function ask(code){
-  const d=document.createElement('dialog'),form=document.createElement('form');
-  const title=document.createElement('h2');title.textContent='Fotos de Veri';
-  const note=document.createElement('p');note.textContent='Ingresa el PIN nuevo de Veri para guardar o ver fotos de R2.';
-  const pin=document.createElement('input');pin.type='password';pin.inputMode='numeric';pin.autocomplete='current-password';pin.required=true;pin.pattern='[0-9]{6}';pin.maxLength=6;pin.setAttribute('aria-label','PIN nuevo de Veri');
-  const error=document.createElement('p');error.setAttribute('role','status');
-  const accept=document.createElement('button');accept.type='submit';accept.textContent='Conectar fotos';
-  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancelar';
-  form.append(title,note,pin,error,accept,cancel);d.append(form);document.body.append(d);
-  return new Promise((resolve,reject)=>{
-   let finished=false;d.addEventListener('close',()=>{pin.value='';d.remove();if(!finished)reject(new Error('No se conectó R2; vuelve a iniciar sesión para guardar la foto'));});
-   cancel.onclick=()=>d.close();
-   form.onsubmit=async ev=>{
-    ev.preventDefault();accept.disabled=true;
-    const secret=pin.value;pin.value='';
-    try{
-     const r=await auth('login',{code,pin:secret});if(!r.ok)throw Error('El PIN no se pudo verificar');
-     const s=await r.json();if(!/^[a-f0-9]{64}$/.test(s.token||''))throw Error('Sesión no válida');
-     const check=await auth('me',undefined,s.token);
-     if(!check.ok||(await check.json()).code!==code)throw Error('La cuenta no coincide');
-     if(!d.open){await auth('logout',{},s.token);return;}
-     finished=true;resolve({code,token:s.token,expires:Date.now()+27*60*1000});d.close();
-    }catch(e){if(d.open)error.textContent=e.message||'No se pudo conectar el ingreso seguro';}
-    finally{accept.disabled=false;}
-   };
-   d.showModal();
+(()=>{
+/** In-memory authenticated session established only at the normal sign-in screen. */
+function singlePhotoSession({fetcher=fetch, clock=Date.now,
+  authOrigin='https://veri-team-gateway.ssalgadoroa.workers.dev',
+  photosOrigin='https://veri-photos-api.ssalgadoroa.workers.dev'}={}){
+  let established=null, generation=0;
+  const codeOf=x=>String(x||'').trim().toUpperCase();
+  const tokenOk=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
+  const codeOk=x=>/^[A-Z0-9][A-Z0-9_-]{0,31}$/.test(x);
+  const rpc=(path,{token,method='GET',body}={})=>fetcher(authOrigin+path,{
+    method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(token?{Authorization:'Bearer '+token}:{})},
+    ...(body?{body:JSON.stringify(body)}:{}),cache:'no-store',credentials:'omit',redirect:'error'
   });
- }
- const codeOf=s=>String(s||'').trim().toUpperCase();
- async function clear(){
-  const old=current;current=null;
-  for(const u of urls.values())URL.revokeObjectURL(u);urls.clear();
-  if(old)await auth('logout',{},old.token).catch(()=>{});
- }
- async function session(code,prompt){
-  code=codeOf(code);if(!/^[A-Z0-9][A-Z0-9_-]{0,31}$/.test(code))throw Error('Inicia sesión en Veri');
-  if(current&&current.code===code&&current.expires>Date.now())return current.token;
-  if(!prompt)return null;
-  if(current&&current.code!==code)await clear();
-  if(!prompting)prompting=ask(code).finally(()=>{prompting=null;});
-  const s=await prompting;if(s.code!==code)throw Error('La cuenta cambió; vuelve a intentar');
-  current=s;return current.token;
- }
- async function request(route,code,prompt,options){
-  for(let i=0;i<2;i++){
-   const s=await session(code,prompt);if(!s)return null;
-   const r=await fetch(worker+route,{...options,headers:{...options.headers,Authorization:'Bearer '+s},credentials:'omit',cache:'no-store',redirect:'error'});
-   if(r.ok)return r;
-   if(r.status===401){await clear();if(!prompt)return null;continue;}
-   const msg=await r.json().catch(()=>null);
-   throw Error(msg?.error||'No se pudo guardar en R2. Conserva la foto y vuelve a intentar.');
-  }throw Error('No se pudo iniciar la sesión para R2');
- }
- function operation(file,rep,provided){
-  if(provided)return provided;
-  let v=ids.get(file);if(!v){v=new Map();ids.set(file,v);}if(!v.has(rep))v.set(rep,crypto.randomUUID());return v.get(rep);
- }
- window.veriR2Forward=Object.freeze({isPath,clear,connect:code=>session(code,true),
-  async write(file,rep,code,op){
-   const p=new URLSearchParams({rep:String(rep),op:operation(file,String(rep),op)});
-   const r=await request('/forward-upload?'+p,code,true,{method:'PUT',body:file,headers:{'Content-Type':file.type}});
-   const v=await r.json();if(!isPath(v.path))throw Error('R2 no confirmó la ruta de la foto');
-   return v.path;
-  },
-  async read(path,code,prompt=false){
-   if(!isPath(path))return '';
-   const normalized=codeOf(code);
-   if((current?.code!==normalized||current.expires<=Date.now())&&urls.size)await clear();
-   const k=normalized+'|'+path;if(urls.has(k))return urls.get(k);
-   const r=await request('/forward-read?'+new URLSearchParams({key:path.slice(3)}),normalized,prompt,{method:'GET'});if(!r)return '';
-   const blob=await r.blob();if(!blob.type.startsWith('image/'))throw Error('Archivo de R2 no válido');
-   const value=URL.createObjectURL(blob);urls.set(k,value);
-   if(urls.size>48){const first=urls.keys().next().value;URL.revokeObjectURL(urls.get(first));urls.delete(first);}
-   return value;
+  const validFor=code=>!!established && established.code===codeOf(code) && established.until>clock();
+  async function close(){const old=established;established=null;generation++;if(old)await rpc('/logout',{method:'POST',token:old.token,body:{}}).catch(()=>{});}
+  async function useVerifiedLogin(code,token,seconds=1800){
+    code=codeOf(code);
+    if(!codeOk(code)||!tokenOk(token))throw new Error('No se pudo iniciar sesión en Veri.');
+    const attempt=++generation,old=established; established=null;
+    if(old&&old.token!==token)await rpc('/logout',{method:'POST',token:old.token,body:{}}).catch(()=>{});
+    const res=await rpc('/me',{token});const user=res.ok?await res.json():null;
+    if(attempt!==generation||!user||user.code!==code){
+      await rpc('/logout',{method:'POST',token,body:{}}).catch(()=>{});
+      throw new Error('No se pudo confirmar esta cuenta de Veri.');
+    }
+    const ttl=Math.max(1,Math.min(1800,Number(seconds)||1800));
+    established={code,token,until:clock()+Math.max(1,ttl-15)*1000,canReview:user.canReview===true,canInvite:user.canInvite===true};
+    return {code,canReview:established.canReview,canInvite:established.canInvite};
   }
- });
-})();
+  async function login(code,pin){
+    const attempt=++generation; code=codeOf(code);
+    if(!codeOk(code)||typeof pin!=='string'||!/^\d{6}$/.test(pin))throw new Error('Revisa tu código y PIN.');
+    const res=await rpc('/login',{method:'POST',body:{code,pin}});const data=res.ok?await res.json():null;
+    if(!data||!tokenOk(data.token))throw new Error('No se pudo iniciar sesión. Revisa tu PIN o pide un enlace de activación.');
+    if(attempt!==generation){await rpc('/logout',{method:'POST',token:data.token,body:{}}).catch(()=>{});throw new Error('La cuenta cambió. Inicia sesión de nuevo.');}
+    return useVerifiedLogin(code,data.token,data.expiresSeconds);
+  }
+  async function photo(route,code,options){
+    if(!/^\/forward-(read|upload)\?/.test(route))throw new Error('Acción de fotos no disponible.');
+    if(!validFor(code))throw new Error('Tu sesión de Veri terminó. Conserva la foto y vuelve a iniciar sesión.');
+    const token=established.token,rev=generation;
+    const res=await fetcher(photosOrigin+route,{...options,headers:{...options?.headers,Authorization:'Bearer '+token},credentials:'omit',cache:'no-store',redirect:'error'});
+    if(rev!==generation)throw new Error('La cuenta cambió. Conserva la foto.');
+    if(res.status===401){await close();throw new Error('Tu sesión de Veri terminó. Conserva la foto y vuelve a iniciar sesión.');}
+    if(!res.ok){
+      const msg=await res.json().catch(()=>null);
+      throw new Error(msg?.error||'No se pudo completar la operación de fotos. Conserva la foto.');
+    }
+    return res;
+  }
+  const canInvite=code=>validFor(code)&&established.canInvite;
+  async function invite(actor,target){
+    if(!canInvite(actor))throw new Error('Solo un administrador de Veri puede habilitar cuentas.');
+    target=codeOf(target);
+    if(!codeOk(target))throw new Error('Código inválido.');
+    const rev=generation,res=await rpc('/invite',{method:'POST',token:established.token,body:{code:target}});
+    const data=res.ok?await res.json():null;
+    if(rev!==generation||!data||data.code!==target||!tokenOk(data.invite))throw new Error('No se pudo generar el enlace.');
+    return 'https://sr-veri.github.io/Verificator/activar-fotos-veri.html#'+new URLSearchParams({code:data.code,invite:data.invite});
+  }
+  return Object.freeze({login,acceptProtectedPasskeySession:useVerifiedLogin,photo,close,invite,canInvite,active:validFor,canReview:code=>validFor(code)&&established.canReview});
+}
 
+const auth=singlePhotoSession(),urls=new Map(),ids=new WeakMap();
+let epoch=0;
+const isPath=p=>typeof p==='string'&&p.startsWith('r2:forward-v3/');
+function dispose(){epoch++;for(const u of urls.values())URL.revokeObjectURL(u);urls.clear();}
+function operation(file,rep,value){
+ if(value)return value;
+ let seq=ids.get(file);if(!seq){seq=new Map();ids.set(file,seq);}
+ if(!seq.has(rep))seq.set(rep,crypto.randomUUID());return seq.get(rep);
+}
+window.veriR2Forward=Object.freeze({isPath,
+ login:async(code,pin)=>{dispose();return auth.login(code,pin);},
+ acceptProtectedPasskeySession:async(code,token,ttl)=>{dispose();return auth.acceptProtectedPasskeySession(code,token,ttl);},
+ canReview:auth.canReview,active:auth.active,invite:auth.invite,canInvite:auth.canInvite,
+ clear(){dispose();return auth.close();},
+ async write(file,rep,code,op){
+  const p=new URLSearchParams({rep:String(rep),op:operation(file,String(rep),op)});
+  const r=await auth.photo('/forward-upload?'+p,code,{method:'PUT',body:file,headers:{'Content-Type':file.type}});
+  const v=await r.json();if(!isPath(v.path))throw Error('R2 no confirmó la ruta de la foto');
+  return v.path;
+ },
+ async read(path,code){
+  if(!isPath(path)||!auth.active(code))return '';
+  const k=code+'|'+path, e=epoch;if(urls.has(k))return urls.get(k);
+  const r=await auth.photo('/forward-read?'+new URLSearchParams({key:path.slice(3)}),code,{method:'GET'});
+  const blob=await r.blob();if(e!==epoch||!auth.active(code))return '';
+  if(!blob.type.startsWith('image/'))throw Error('Archivo de R2 no válido');
+  if(urls.has(k))return urls.get(k);
+  const val=URL.createObjectURL(blob);urls.set(k,val);
+  if(urls.size>48){const first=urls.keys().next().value;URL.revokeObjectURL(urls.get(first));urls.delete(first);}
+  return val;
+ }
+});
+
+})();
 </script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
 <script src="https://unpkg.com/@simplewebauthn/browser@13.2.2/dist/bundle/index.umd.min.js" defer></script>
@@ -8287,11 +8299,33 @@ function renderRoot(){
           ${isCreate ? `<input type="password" id="pinConfirmInput" inputmode="numeric" autocomplete="new-password" pattern="[0-9]*" maxlength="6" placeholder="${t('pinConfirmPlaceholder')}" />` : ''}
         </div>
         <button class="btn block pin-submit" id="pinBtn">${isCreate ? t('pinCreateBtn') : t('loginBtn')}</button>
+        <button class="btn ghost sm" id="photoPinEntry" type="button" style="margin-top:8px;">Usar mi PIN de fotos</button>
         <button class="btn ghost sm" id="pinBackBtn" style="margin-top:8px;">${t('pinBack')}</button>
         ${state.loginError ? `<div class="err-text">${state.loginError}</div>` : ''}
       </div></div>`;
       const buddy = wireLoginBuddy('pinInput', isCreate ? 'pinConfirmInput' : null);
       const doPin = async ()=>{
+        if(state.photoLoginPending)return;
+        const candidate=state.loginCandidate;
+        const value=document.getElementById('pinInput').value.trim();
+        if(!isCreate && /^\d{6}$/.test(value)){
+          state.photoLoginPending=true;
+          let verified=false;
+          try{await window.veriR2Forward.login(candidate,value);verified=true;}catch(_){}
+          finally{state.photoLoginPending=false;}
+          if(state.loginCandidate!==candidate){if(verified)await window.veriR2Forward.clear();return;}
+          if(verified){
+            document.getElementById('pinInput').value='';
+            buddyReactHappy(buddy);
+            await completeLogin(candidate,null,null);
+            return;
+          }
+          if(state.photoLoginOnly){
+            document.getElementById('pinInput').value='';
+            state.loginError='No se pudo activar tu sesión de fotos. Revisa el PIN o pide un enlace privado.';
+            buddyReactWrong(buddy);renderRoot();return;
+          }
+        }
         const pin = document.getElementById('pinInput').value.trim();
         if(!/^\d{6}$/.test(pin)){ state.loginError = t('pinInvalid'); buddyReactWrong(buddy); renderRoot(); return; }
         if(isCreate){
@@ -8315,7 +8349,8 @@ function renderRoot(){
       };
       document.getElementById('pinBtn').onclick = doPin;
       document.getElementById('pinInput').addEventListener('keydown', e=>{ if(e.key==='Enter' && !isCreate) doPin(); });
-      document.getElementById('pinBackBtn').onclick = ()=>{ state.loginStep='code'; state.loginError=''; state.loginCandidate=null; renderRoot(); };
+      document.getElementById('photoPinEntry').onclick=()=>{state.photoLoginOnly=true;state.loginStep='pin_enter';state.loginError='';renderRoot();};
+      document.getElementById('pinBackBtn').onclick = ()=>{ state.photoLoginOnly=false;state.loginStep='code'; state.loginError=''; state.loginCandidate=null; renderRoot(); };
       return;
     }
     const recents = veriRecentUsers().filter(u=>state.personas.some(p=>p.codigo===u.codigo));
@@ -8447,7 +8482,7 @@ async function completeLogin(codigo, photoUrl=null, pin=null){
   state.session = codigo; localStorage.setItem('vp_session', codigo);
   const savedForUser = localStorage.getItem('vp_prefs_'+normalize(codigo));
   if(savedForUser){ try{ state.prefs = {...state.prefs, ...JSON.parse(savedForUser)}; }catch(e){} }
-  state.loginError=''; state.loginStep='code'; state.loginCandidate=null; state.termsChecked=false; state.termsAccepted=false;
+  state.loginError=''; state.photoLoginOnly=false;state.loginStep='code'; state.loginCandidate=null; state.termsChecked=false; state.termsAccepted=false;
   const pre=state.personas.find(x=>x.codigo===normalize(codigo)); if(pre && photoUrl) pre.profile_photo_url=photoUrl;
   const splash=veriSplashShow(codigo);
   state.booted=false; renderRoot();
@@ -9216,8 +9251,8 @@ function renderRep(){
     ['naming','naming', ()=>t('repSubNaming')],
     ['quality','quality', ()=>t('repSubQuality')],
     ['budget','budget', ()=>'Presupuesto'],
-    ...(hasAdminAccess() ? [['review','review', ()=>`Revisión`]] : []),
-  ].filter(([id,flag])=>id==='review' ? hasAdminAccess() : id==='budget' ? budVisible() : toolVisible(flag));
+    ...((window.veriR2Forward?.active(state.session)?window.veriR2Forward.canReview(state.session):hasAdminAccess()) ? [['review','review', ()=>`Revisión`]] : []),
+  ].filter(([id,flag])=>id==='review' ? (window.veriR2Forward?.active(state.session)?window.veriR2Forward.canReview(state.session):hasAdminAccess()) : id==='budget' ? budVisible() : toolVisible(flag));
   if(!subViews.some(([id])=>id===state.repView)){ state.repView = subViews.length ? subViews[0][0] : 'list'; }
   if(!subViews.length){ return `<div class="empty">${t('qualityEmpty')}</div>`; }
   return `
@@ -9230,7 +9265,7 @@ function renderRep(){
     ${state.repView==='naming' ? renderRepNaming() : ''}
     ${state.repView==='quality' ? renderRepQuality() : ''}
     ${state.repView==='budget' && budVisible() ? renderBudget() : ''}
-    ${state.repView==='review' && hasAdminAccess() ? renderRepReview() : ''}
+    ${state.repView==='review' && (window.veriR2Forward?.active(state.session)?window.veriR2Forward.canReview(state.session):hasAdminAccess()) ? renderRepReview() : ''}
   `;
 }
 function renderRepNaming(){
@@ -10379,7 +10414,7 @@ function veriPhotoUrl(path){ return path ? (veriPhotoUrlCache.get(path)||'') : '
 async function refreshVeriPhotoUrl(path){
   if(!path) return '';
   if(window.veriR2Forward?.isPath(path)){
-    const url=await window.veriR2Forward.read(path,state.session,state.tab==='rep');
+    const url=await window.veriR2Forward.read(path,state.session);
     if(url) veriPhotoUrlCache.set(path,url);
     return url;
   }
@@ -10416,7 +10451,7 @@ async function uploadVeriPhoto(file, repId, opts){
   if(!(opts&&opts.skipSave)) saveRepPhotoToDevice(file, repId);
   if(file.size>30*1024*1024) throw new Error('La foto debe pesar menos de 30 MB.');
   // Las nuevas fotos no vuelven a Supabase Storage, incluso si falla R2.
-  if(String(state.session||'').trim().toUpperCase()!=='SS13') throw new Error('La subida de fotos a R2 todavía no está habilitada para tu cuenta. Conserva la foto.');
+  if(!window.veriR2Forward?.active(state.session)) throw new Error('Conserva tu foto. Para enviarla, vuelve a entrar a Veri con tu PIN de fotos. Si no tienes uno, pide a tu administrador un enlace de activación.');
   if(!window.veriR2Forward) throw new Error('No se cargó el acceso a R2. Conserva la foto y vuelve a intentar.');
   const path=await window.veriR2Forward.write(file,repId,state.session,opts?.op);
   try{await refreshVeriPhotoUrl(path);}catch(_){}
@@ -10653,7 +10688,7 @@ function renderAdminPeopleCard(){
   return `<p class="small-note" style="margin:-4px 0 10px;">${t('roleHint')}</p>${peopleRows||`<div class="empty">${t('noPeople')}</div>`}`;
 }
 function renderAdminSettingsPeopleCard(){
-  return `<div class="row wrap"><input type="text" id="newPersonCode" placeholder="${t('personCode')}" style="flex:1;min-width:100px;text-transform:uppercase;" /><input type="text" id="newPersonName" placeholder="${t('personName')}" style="flex:2;min-width:120px;" /><button class="btn sm" id="addPersonBtn">${t('addPerson')}</button></div><div style="margin-top:10px;">${state.personas.length?state.personas.map(p=>`<div class="admin-person"><div class="admin-person-avatar">${personAvatarInner(p, p.codigo, 36)}</div><div class="admin-person-info"><strong>${p.nombre||'Sin nombre'}</strong><span>${p.codigo} · ${p.pin_hash?t('pinResetLabel'):t('pinNotSetLabel')}</span></div><div class="row" style="gap:4px;">${p.pin_hash?`<button class="btn ghost sm" data-resetpin="${p.codigo}">${t('resetPinBtn')}</button>`:''}<button class="btn ghost sm" data-delperson="${p.codigo}">${ICONS.trash}</button></div></div>`).join(''):`<div class="empty">${t('noPeople')}</div>`}</div><div class="field" style="margin-top:18px;"><label>${t('adminChangePw')}</label><div class="row"><input type="password" id="adminNewPw" placeholder="${t('adminPwPlaceholder')}" style="flex:1;" /><button class="btn secondary sm" id="adminChangePwBtn">${t('save')}</button></div><p class="small-note" style="margin-top:6px;">${t('adminPwRecoveryHint')}</p></div>`;
+  return `<div class="row wrap"><input type="text" id="newPersonCode" placeholder="${t('personCode')}" style="flex:1;min-width:100px;text-transform:uppercase;" /><input type="text" id="newPersonName" placeholder="${t('personName')}" style="flex:2;min-width:120px;" /><button class="btn sm" id="addPersonBtn">${t('addPerson')}</button></div><div style="margin-top:10px;">${state.personas.length?state.personas.map(p=>`<div class="admin-person"><div class="admin-person-avatar">${personAvatarInner(p, p.codigo, 36)}</div><div class="admin-person-info"><strong>${p.nombre||'Sin nombre'}</strong><span>${p.codigo} · ${p.pin_hash?t('pinResetLabel'):t('pinNotSetLabel')}</span></div><div class="row" style="gap:4px;">${p.pin_hash?`<button class="btn ghost sm" data-resetpin="${p.codigo}">${t('resetPinBtn')}</button>`:''}<button class="btn ghost sm" data-delperson="${p.codigo}">${ICONS.trash}</button>${window.veriR2Forward?.canInvite(state.session)?`<button class="btn ghost sm" data-photo-invite="${escapeHtml(p.codigo)}">Activar fotos</button>`:''}</div></div>`).join(''):`<div class="empty">${t('noPeople')}</div>`}</div><div class="field" style="margin-top:18px;"><label>${t('adminChangePw')}</label><div class="row"><input type="password" id="adminNewPw" placeholder="${t('adminPwPlaceholder')}" style="flex:1;" /><button class="btn secondary sm" id="adminChangePwBtn">${t('save')}</button></div><p class="small-note" style="margin-top:6px;">${t('adminPwRecoveryHint')}</p></div>`;
 }
 function renderSettingsAdminUnlocked(){
   return `<div class="admin-shell"><div class="admin-hero glass"><div class="admin-hero-icon">${ICONS.settings}</div><div><h3>${t('adminPanel')}</h3><p>${t('adminNote')}</p></div></div>
@@ -11881,6 +11916,22 @@ function bindTabEvents(){
           render();
         }catch(err){ toast(t('errorImport')); }
       });
+      document.querySelectorAll('[data-photo-invite]').forEach(b=>b.onclick=async()=>{
+        const target=b.dataset.photoInvite;
+        if(!confirm('¿Crear un enlace de activación para '+target+'? Solo compártelo en privado.'))return;
+        b.disabled=true;
+        try{
+          const link=await window.veriR2Forward.invite(state.session,target);
+          const d=document.createElement('dialog'),title=document.createElement('h3'),hint=document.createElement('p'),field=document.createElement('input'),copy=document.createElement('button'),done=document.createElement('button');
+          title.textContent='Activación para '+target;
+          hint.textContent='Compártelo solo con esa persona. Vence en 30 minutos.';
+          field.type='text';field.readOnly=true;field.value=link;field.setAttribute('aria-label','Enlace privado');
+          copy.textContent='Copiar enlace';copy.onclick=async()=>{await navigator.clipboard.writeText(field.value);copy.textContent='Copiado';};
+          done.textContent='Cerrar';done.onclick=()=>d.close();
+          d.addEventListener('close',()=>{field.value='';d.remove();},{once:true});
+          d.append(title,hint,field,copy,done);document.body.append(d);d.showModal();
+        }catch(e){toast(e.message);}finally{b.disabled=false;}
+      });
       const changePwBtn = document.getElementById('adminChangePwBtn');
       if(changePwBtn) changePwBtn.onclick = async ()=>{
         const val = document.getElementById('adminNewPw').value;
@@ -11890,7 +11941,7 @@ function bindTabEvents(){
       };
     }
   }
-  if(state.tab==='rep' && state.repView==='review' && hasAdminAccess()){
+  if(state.tab==='rep' && state.repView==='review' && (window.veriR2Forward?.active(state.session)?window.veriR2Forward.canReview(state.session):hasAdminAccess())){
     document.querySelectorAll('[data-review-undo]').forEach(b=>b.onclick=()=>revRunHistory('undo'));
     document.querySelectorAll('[data-review-redo]').forEach(b=>b.onclick=()=>revRunHistory('redo'));
     const rvNav=(dir)=>{
