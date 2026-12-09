@@ -67,6 +67,12 @@ function singlePhotoSession({fetcher=fetch, clock=Date.now,
     }
     return res;
   }
+  async function activate(code,invite,pin){
+    code=codeOf(code);
+    if(!codeOk(code)||!tokenOk(invite)||typeof pin!=='string'||!/^\d{6}$/.test(pin))throw new Error('Datos de activación no válidos.');
+    const response=await rpc('/activate',{method:'POST',body:{code,invite,pin}});
+    if(!response.ok||(await response.json())?.ok!==true)throw new Error('No se pudo activar el PIN.');
+  }
   const canInvite=code=>validFor(code)&&established.canInvite;
   async function invite(actor,target){
     if(!canInvite(actor))throw new Error('Solo un administrador de Veri puede habilitar cuentas.');
@@ -77,7 +83,7 @@ function singlePhotoSession({fetcher=fetch, clock=Date.now,
     if(rev!==generation||!data||data.code!==target||!tokenOk(data.invite))throw new Error('No se pudo generar el enlace.');
     return 'https://sr-veri.github.io/Verificator/activar-fotos-veri.html#'+new URLSearchParams({code:data.code,invite:data.invite});
   }
-  return Object.freeze({login,acceptProtectedPasskeySession:useVerifiedLogin,photo,close,invite,canInvite,active:validFor,canReview:code=>validFor(code)&&established.canReview});
+  return Object.freeze({login,activate,acceptProtectedPasskeySession:useVerifiedLogin,photo,close,invite,canInvite,active:validFor,canReview:code=>validFor(code)&&established.canReview});
 }
 
 const auth=singlePhotoSession(),urls=new Map(),ids=new WeakMap();
@@ -90,6 +96,7 @@ function operation(file,rep,value){
  if(!seq.has(rep))seq.set(rep,crypto.randomUUID());return seq.get(rep);
 }
 window.veriR2Forward=Object.freeze({isPath,
+ activate:auth.activate,
  login:async(code,pin)=>{dispose();return auth.login(code,pin);},
  acceptProtectedPasskeySession:async(code,token,ttl)=>{dispose();return auth.acceptProtectedPasskeySession(code,token,ttl);},
  canReview:auth.canReview,active:auth.active,invite:auth.invite,canInvite:auth.canInvite,
@@ -8533,6 +8540,7 @@ async function sha256Hex(str){
   return Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,'0')).join('');
 }
 function logout(){
+  document.getElementById('veriInlinePhotoAccess')?.close();
   window.veriR2Forward?.clear();
   veriPhotoUrlCache.clear();
   localStorage.removeItem('vp_session');
@@ -9244,6 +9252,71 @@ function confirmSwitchBase(newBase){
   if(newBase===state.scanBase) return false;
   return confirm(t('confirmSwitchBase').replace('{base}', newBase));
 }
+function veriPhotoAccessCard() {
+  if (!state.session || !['list','review'].includes(state.repView) || window.veriR2Forward?.active(state.session)) return '';
+  return `<section class="card glass" style="margin-bottom:12px" aria-labelledby="repPhotoAccessTitle">
+    <h3 id="repPhotoAccessTitle" style="margin:0 0 6px">Activa las fotos en Repeticiones</h3>
+    <p style="margin:0 0 10px">Ingresa tu PIN de fotos una vez para enviar o revisar fotos durante esta sesión.</p>
+    <div class="row wrap" style="gap:8px"><button type="button" class="btn" id="repPhotoAccessBtn">Ingresar PIN de fotos</button>
+    <button type="button" class="btn ghost" id="repPhotoEnrollBtn">Crear mi PIN</button></div>
+  </section>`;
+}
+function veriOpenPhotoAccess(enroll) {
+  if (!state.session || !window.veriR2Forward) return;
+  const actor = state.session;
+  const id = 'veriInlinePhotoAccess';
+  const old = document.getElementById(id);
+  if (old?.open) return;
+  old?.remove();
+  const dialog = document.createElement('dialog');
+  dialog.id = id;
+  dialog.className = 'card glass';
+  dialog.style.cssText = 'width:min(92vw,420px);box-sizing:border-box;padding:18px;color:var(--text,inherit);';
+  dialog.setAttribute('aria-labelledby','veriPhotoDialogTitle');
+  dialog.innerHTML = `<form class="grid">
+    <h3 id="veriPhotoDialogTitle" style="margin:0">${enroll?'Crear PIN de fotos':'Ingresar PIN de fotos'}</h3>
+    ${enroll?`<p>Para proteger tu cuenta, primero pega el código de activación que te dio tu administrador. No necesitas abrir otra página.</p>
+    <label>Código de activación<input name="invite" type="password" autocomplete="off" maxlength="64" pattern="[a-fA-F0-9]{64}" required></label>`:''}
+    <label>${enroll?'PIN nuevo (6 dígitos)':'PIN de fotos (6 dígitos)'}<input name="pin" type="password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="${enroll?'new-password':'off'}" required></label>
+    ${enroll?`<label>Repite el PIN<input name="confirm" type="password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="new-password" required></label>`:''}
+    <p class="err-text" role="alert" data-photo-error></p>
+    <div class="row wrap" style="gap:8px"><button class="btn" type="submit">${enroll?'Crear y continuar':'Continuar'}</button>
+    <button class="btn ghost" type="button" data-photo-close>Cancelar</button></div>
+  </form>`;
+  document.body.append(dialog);
+  const form = dialog.querySelector('form');
+  const btn = form.querySelector('[type="submit"]');
+  const cancel = form.querySelector('[data-photo-close]');
+  const error = form.querySelector('[data-photo-error]');
+  let busy = false;
+  dialog.addEventListener('close', () => { form.reset(); dialog.remove(); }, {once:true});
+  dialog.addEventListener('cancel', event=>{ if(busy)event.preventDefault(); });
+  cancel.onclick = () => dialog.close();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (busy || state.session !== actor) return;
+    const p = form.elements.namedItem('pin').value;
+    const ticket = enroll ? form.elements.namedItem('invite').value.trim().toLowerCase() : '';
+    if (!/^\d{6}$/.test(p) || (enroll && !/^[a-f0-9]{64}$/.test(ticket))) { error.textContent='Revisa el PIN y los datos ingresados.'; return; }
+    if (enroll && form.elements.namedItem('confirm').value !== p) { error.textContent='Los PIN no coinciden.';return; }
+    form.reset();
+    busy = true; btn.disabled = true; cancel.disabled = true; error.textContent = '';
+    try {
+      if(enroll) await window.veriR2Forward.activate(actor,ticket,p);
+      if(state.session !== actor || !dialog.isConnected) return;
+      await window.veriR2Forward.login(actor,p);
+      if(state.session !== actor || !dialog.isConnected) return;
+      dialog.close();
+      if(state.tab === 'rep') { render(); if(state.repView === 'review') revWarmQueue(); }
+    } catch {
+      if(state.session === actor && dialog.isConnected) error.textContent = enroll
+        ? 'No se pudo activar o iniciar la sesión de fotos. Si el código ya se usó, vuelve e intenta con «Ingresar PIN de fotos».'
+        : 'No se pudo iniciar la sesión de fotos. Revisa tu PIN o inténtalo de nuevo.';
+    } finally { busy = false; btn.disabled = false; cancel.disabled = false; }
+  };
+  dialog.showModal();
+}
+
 function renderRep(){
   setTimeout(budLoadMine,0);
   const subViews = [
@@ -9261,6 +9334,7 @@ function renderRep(){
         ${subViews.map(([id,,label])=>`<button data-repview="${id}" class="${state.repView===id?'active':''}">${label()}</button>`).join('')}
       </div>
     </div>
+    ${veriPhotoAccessCard()}
     ${state.repView==='list' ? (hasAdminAccess() && state.repShowForm ? `<div class="card glass" style="margin-bottom:12px"><div class="row wrap" style="justify-content:space-between;align-items:center;gap:8px"><h3 style="margin:0">${t('repNew')}</h3><button type="button" class="btn ghost sm" id="repCancelAdd">Cancelar</button></div>${renderAdminRepToolsCard()}</div>` : '') + renderRepList() : ''}
     ${state.repView==='naming' ? renderRepNaming() : ''}
     ${state.repView==='quality' ? renderRepQuality() : ''}
@@ -10451,7 +10525,7 @@ async function uploadVeriPhoto(file, repId, opts){
   if(!(opts&&opts.skipSave)) saveRepPhotoToDevice(file, repId);
   if(file.size>30*1024*1024) throw new Error('La foto debe pesar menos de 30 MB.');
   // Las nuevas fotos no vuelven a Supabase Storage, incluso si falla R2.
-  if(!window.veriR2Forward?.active(state.session)) throw new Error('Conserva tu foto. Para enviarla, vuelve a entrar a Veri con tu PIN de fotos. Si no tienes uno, pide a tu administrador un enlace de activación.');
+  if(!window.veriR2Forward?.active(state.session)) throw new Error('Conserva tu foto. En Repeticiones, toca «Ingresar PIN de fotos» para habilitar el envío en esta sesión.');
   if(!window.veriR2Forward) throw new Error('No se cargó el acceso a R2. Conserva la foto y vuelve a intentar.');
   const path=await window.veriR2Forward.write(file,repId,state.session,opts?.op);
   try{await refreshVeriPhotoUrl(path);}catch(_){}
@@ -11450,6 +11524,8 @@ function bindTabEvents(){
     doSearch();
   }
   if(state.tab==='rep'){
+    const pinPhotoBtn=document.getElementById('repPhotoAccessBtn'); if(pinPhotoBtn)pinPhotoBtn.onclick=()=>veriOpenPhotoAccess(false);
+    const setPhotoBtn=document.getElementById('repPhotoEnrollBtn'); if(setPhotoBtn)setPhotoBtn.onclick=()=>veriOpenPhotoAccess(true);
     document.querySelectorAll('[data-repview]').forEach(b=> b.onclick=()=>{ stopCamera(); state.repView=b.dataset.repview; if(state.repView==='review'&&typeof revWarmQueue==='function')revWarmQueue(); render(); });
     if(state.repView==='list'){
       const quickAdd=document.getElementById('repQuickAdd');if(quickAdd)quickAdd.onclick=()=>{if(!hasAdminAccess())return;state.repShowForm=true;render();document.getElementById('repCodProd')?.focus();};
