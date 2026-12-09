@@ -9943,10 +9943,10 @@ function revResetPhotoCache(){
   for(const u of revBlobCache.values())try{URL.revokeObjectURL(u);}catch(_){}
   for(const m of [revBlobCache,revThumbCache,revTierCache,revInflight,revRank,revFailed])m.clear();
   revBytes.clear();revBytesTotal=0;revProcessed.clear();revPhotoErrors.clear();
-  revPlan=[];
+  revPlan=[];revReviewTotal=0;
 }
 let revCurPath='', revStagePending=null, __revStageTok=0, __revPre=0, revBg=0; const revBgQ=[];
-const revRank=new Map(), revFailed=new Set(),revPhotoErrors=new Map(); let revPlan=[];
+const revRank=new Map(), revFailed=new Set(),revPhotoErrors=new Map(); let revPlan=[],revReviewTotal=0;
 /* Cuántas fotos completas se mantienen en memoria: menos en celular / modo ligero / ahorro de datos. */
 function revCap(){
   try{
@@ -9975,7 +9975,11 @@ function revPrePaint(){
   document.querySelectorAll('[data-rev-pre]').forEach(el=>{
     el.style.display=total?'':'none'; el.classList.toggle('done',fin);
     const arc=el.querySelector('.rev-pre-arc'); if(arc){ arc.style.strokeDasharray=C; arc.style.strokeDashoffset=C*(1-frac); }
-    const tx=el.querySelector('.rev-pre-txt'); if(tx) tx.textContent=fin?(failed?`Precargadas ${done} de ${total} (${failed} sin cargar)`:`✓ ${done} fotos preparadas`):`Precargando fotos ${done+failed} de ${total}`;
+    const tx=el.querySelector('.rev-pre-txt');
+    if(tx){
+      const status=fin?(failed?`Preparadas ${done} de ${total} · ${failed} por reintentar`:`✓ ${done} fotos preparadas`):`Precarga ${done+failed} de ${total}`;
+      tx.textContent=revDesktopPreload()?status:`${status} · ${revReviewTotal} productos en Revisión`;
+    }
   });
 }
 function revBlobTouch(path){ const o=revBlobCache.get(path); if(o){ revBlobCache.delete(path); revBlobCache.set(path,o); } return o||''; }
@@ -10025,7 +10029,7 @@ function revFetchFull(path,high){
 }
 function revBgPump(){
   if(repUploadHasPriority())return;
-  const lim=revDesktopPreload()?3:2;
+  const lim=1; // originales en segundo plano de uno en uno
   while(revBg<lim&&revBgQ.length){
     const it=revBgQ.shift(); if(it.tok!==__revPre) continue;
     if(revBlobCache.has(it.path)||revInflight.has(it.path)||(revDesktopPreload()&&revProcessed.has(it.path))) continue;
@@ -10141,26 +10145,39 @@ async function revEnsureUrls(paths){
   }catch(e){ console.warn('Lote de URLs no disponible',e.message||e); }
 }
 function revWarmQueue(){ if(document.querySelector('[data-review-inline-image]'))revPreloadAround(); }
+function revRollingPaths(P,idx,photoKey,desktop,lowData=false){
+  if(!P.length)return [];
+  const n=P.length,i=Math.max(0,Math.min(idx,n-1));
+  const limit=desktop?n:Math.min(n,lowData?1:3);
+  const groups=Array.from({length:limit},(_,j)=>P[(i+j)%n]);
+  const seen=new Set(),paths=[];
+  const add=p=>{if(p?.path&&!seen.has(p.path)){seen.add(p.path);paths.push(p.path);}};
+  const pending=g=>g.photos.find(p=>p.estado==='pendiente'&&p.path)||g.photos.find(p=>p.path);
+  add(groups[0].photos.find(p=>p.key===photoKey)||pending(groups[0]));
+  if(desktop){
+    // Mantiene la secuencia real: fotos restantes del producto actual, luego las del siguiente.
+    for(const g of groups){add(pending(g));g.photos.forEach(add);}
+  } else {
+    // La ventana no es un límite de navegación: al avanzar se vuelve a calcular.
+    groups.slice(1).forEach(g=>add(pending(g)));
+  }
+  return paths;
+}
 async function revPreloadAround(){
   const tok=++__revPre; revBgQ.length=0;
-  const P=getReviewProducts();
-  if(!P.length){ revPlan=[]; revRank.clear(); revPrePaint(); return; }
-  const n=P.length, i=Math.min(state.repReviewIndex||0,n-1);
-  // orden: producto actual, siguiente, anterior, y luego todos los demás hacia adelante (con vuelta al inicio)
-  const idxs=[i]; if(n>1) idxs.push((i+1)%n); if(n>2) idxs.push((i-1+n)%n);
-  for(let k=2;k<n;k++){ const j=(i+k)%n; if(!idxs.includes(j)) idxs.push(j); }
-  const seen=new Set(), paths=[];
-  const add=ph=>{if(ph?.path&&!seen.has(ph.path)){seen.add(ph.path);paths.push(ph.path);}};
-  // Foto seleccionada, las siguientes del producto y los productos cercanos; en escritorio, luego toda la cola.
-  add(P[i].photos.find(ph=>ph.key===state.repReviewPhoto));
-  idxs.forEach(j=>P[j].photos.forEach(add));
-  revRank.clear(); paths.forEach((pt,k)=>revRank.set(pt,k));
-  revPlan=paths.slice(0,revCap()); revPrePaint();
+  const P=getReviewProducts(), desktop=revDesktopPreload();
+  revReviewTotal=P.length;
+  if(!P.length){revPlan=[];revRank.clear();revPrePaint();return;}
+  revPlan=revRollingPaths(P,state.repReviewIndex||0,state.repReviewPhoto,desktop,!!navigator.connection?.saveData);
+  revRank.clear();revPlan.forEach((pt,k)=>revRank.set(pt,k));
+  revPrePaint();
   await revEnsureUrls(revPlan);
-  if(tok!==__revPre) return;
-  if(revStagePending){ try{ await revStagePending; }catch(e){} }   // primero termina la foto actual
-  if(tok!==__revPre) return;
-  revPlan.forEach(pt=>{if(!revBlobCache.has(pt)&&!(revDesktopPreload()&&revProcessed.has(pt)))revBgQ.push({path:pt,tok});});
+  if(tok!==__revPre)return;
+  if(revStagePending)try{await revStagePending;}catch(_){}
+  if(tok!==__revPre)return;
+  for(const path of revPlan){
+    if(!revBlobCache.has(path)&&!(desktop&&revProcessed.has(path)))revBgQ.push({path,tok});
+  }
   revBgPump();revPrePaint();
 }
 /* Fotos de un producto: todas las que subió quien repitió (multifoto) o la única foto antigua. */
