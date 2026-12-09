@@ -7378,29 +7378,42 @@ function parseRepeticionesWorkbook(wb, filterCode, existing){
       const H=[]; for(let c=range.s.c;c<=Math.min(range.e.c,range.s.c+64);c++)H[c]=key(repCellText(cell(r,c)));
       const col=rx=>H.findIndex(h=>h&&rx.test(h));
       const a=col(/^(?:ID(?:$|\s)|CODIGO (?:DEL )?PRODUCTO$)/), b=col(/^NOMBRE(?:$|\s)/), d=col(/^FOTOGRAF(?:O|A)(?:$|\s)/), h=col(/^(?:OBSERVACIONES?|MOTIVO)(?:$|\s)/);
-      const e=col(/^CODIGO (?:DE )?BARRAS(?: 1)?$/), f=col(/^CODIGO (?:DE )?BARRAS 2$/);
-      if([a,b,d,h].every(c=>c>=0)&&new Set([a,b,d,h]).size===4){head={a,b,d,h,e,f};hr=r;break;}
+      const e=col(/^CODIGO (?:DE )?BARRAS(?: 1)?$/), f=col(/^CODIGO (?:DE )?BARRAS 2$/), g=col(/^CONFIRMACION$/), j=col(/^REVISOR$/);
+      if([a,b,d,h].every(c=>c>=0)&&new Set([a,b,d,h]).size===4){head={a,b,d,h,e,f,g,j};hr=r;break;}
     }
     if(!head)continue;
     stats.hojas++;
-    const {a,b,d,h,e,f}=head;
+    const {a,b,d,h,e,f,g,j}=head;
+    const markerRows=new Set();
+    for(const [address,value] of Object.entries(sheet)){
+      if(!/^[A-Z]+[1-9]\d*$/.test(address)||key(repCellText(value))!=='REPETICIONES HECHAS')continue;
+      markerRows.add(XLSX.utils.decode_cell(address).r);
+    }
+    const scopedWorkbook=wb.SheetNames.length>1||g>=0||j>=0||f>=0;
+    const cutoff=markerRows.size===1?[...markerRows][0]:null;
+    if(markerRows.size>1||(cutoff!==null&&cutoff<=hr)||(scopedWorkbook&&cutoff===null)){
+      throw new Error('limite-historico-invalido');
+    }
+    if(cutoff!==null){stats.historico+=Math.max(0,range.e.r-cutoff);stats.corteHistorico=cutoff+1;}
+    else stats.listaSimple=true;
     const colName=i=>i>=0?XLSX.utils.encode_cell({r:0,c:i}).replace(/\d+$/,''):'—';
     stats.columnas=[['ID',a],['Nombre',b],['Fotógrafo',d],['Código de barras',e],['Motivo',h]].map(([label,c])=>colName(c)+'='+label).join(' · ');
-    for(let r=hr+1;r<=range.e.r;r++){
+    for(let r=hr+1;r<=range.e.r&&(cutoff===null||r<cutoff);r++){
       const get=c=>repCellText(cell(r,c)), nombre=clean(get(b));
-      if([a,b,d,h].some(c=>key(get(c))==='REPETICIONES HECHAS')){stats.historico+=range.e.r-r;break;}
       if(!nombre||key(nombre).startsWith('BASE ACTUAL'))continue;
       if(cellHasFill(cell(r,b))||cellHasFill(cell(r,a))){stats.conColor++;continue;}
       const codigo=id(get(a)); if(!validId(codigo)){stats.sinId++;continue;}
       const motivo=clean(get(h));if(!motivo||/^(?:TRUE|FALSE|VERDADERO|FALSO)$/i.test(motivo)){stats.sinObservacion++;continue;}
       const fotografo=key(get(d));if(!validPhoto(fotografo)){stats.invalidPhotographer++;continue;}
       if(filter&&fotografo!==filter){stats.otroFotografo++;continue;}
-      const barcodeCandidates=[bars(get(e)),bars(get(f))].filter(validBar);
+      const barcodeFields=[bars(get(e)),bars(get(f))];
+      const barcodeCandidates=barcodeFields.filter(validBar);
+      const comparison=JSON.stringify([key(nombre),...barcodeFields,key(get(g))]);
       const k=sig(codigo,fotografo,motivo);
-      const row={codigo_producto:codigo,nombre_producto:nombre,fotografo,motivo,barcodeCandidates};
+      const row={codigo_producto:codigo,nombre_producto:nombre,fotografo,motivo,barcodeCandidates,comparison};
       if(ids.has(k)){
         const prev=ids.get(k);
-        if(prev&&(key(prev.nombre_producto)!==key(nombre)||prev.barcodeCandidates[0]!==barcodeCandidates[0])){ids.set(k,null);stats.idConflicto++;}
+        if(prev&&prev.comparison!==comparison){ids.set(k,null);stats.idConflicto++;}
         else stats.duplicados++;
       }else ids.set(k,row);
     }
@@ -7438,14 +7451,14 @@ function importExcelRepeticiones(file, filterCode){
       if(!Array.isArray(latest))throw Error('sin-lista-actual');
       const {items, updates, stats} = parseRepeticionesWorkbook(wb, filterCode, latest.map(mapRepRow));
       if(!stats.hojas) throw new Error('sin-hoja-repeticiones');
-      if(!items.length && !updates.length){ toast(`No hay cambios (${stats.conColor} con color, ${stats.sinObservacion} sin motivo, ${stats.sinCambios} ya estaban igual). Columnas: ${stats.columnas}`); return; }
+      if(!items.length && !updates.length){ toast(`No hay cambios (${stats.conColor} con color, ${stats.sinObservacion} sin motivo, ${stats.sinCambios} ya estaban igual${stats.idConflicto?', '+stats.idConflicto+' motivos con datos en conflicto omitidos':''}). Columnas: ${stats.columnas}`); return; }
       const cut=(v,n)=>{ v=String(v||''); return v.length>n?v.slice(0,n-1)+'…':v; };
       const sample=items.slice(0,6).map(it=>`${it.codigo_producto||'(sin ID)'} · ${cut(it.nombre_producto,38)} · ${it.codigo_barras} · ${cut(it.motivo,30)}`).join('\n');
       const prio=u=>('nombre_producto' in u.patch||'codigo_barras' in u.patch)?0:1;
       const lab={nombre_producto:'nombre',fotografo:'fotógrafo',codigo_barras:'código',motivo:'motivo',categoria:'categoría'};
       const descr=u=>{ const pr=u.prev||{}, parts=[]; if('nombre_producto' in u.patch) parts.push(`nombre «${cut(pr.nombreProducto,26)}» → «${cut(u.patch.nombre_producto,26)}»`); if('codigo_barras' in u.patch) parts.push(`código ${pr.codigoBarras||'—'} → ${u.patch.codigo_barras}`); Object.keys(u.patch).filter(k=>!['nombre_producto','codigo_barras'].includes(k)).forEach(k=>parts.push(lab[k]||k)); return `${u.code||u.id}: ${parts.join(' · ')}`; };
       const upSample=updates.slice().sort((a,b)=>prio(a)-prio(b)).slice(0,6).map(descr).join('\n');
-      const warn=[stats.idConflicto?`${stats.idConflicto} motivos ambiguos se omiten`:'',stats.sinId?`${stats.sinId} sin ID válido se omiten`:'',stats.invalidPhotographer?`${stats.invalidPhotographer} sin fotógrafo válido se omiten`:'',stats.historico?'El histórico desde REPETICIONES HECHAS no se importa. No se borran ni se archivan registros existentes.':''].filter(Boolean);
+      const warn=[stats.idConflicto?`${stats.idConflicto} motivos ambiguos se omiten`:'',stats.sinId?`${stats.sinId} sin ID válido se omiten`:'',stats.invalidPhotographer?`${stats.invalidPhotographer} sin fotógrafo válido se omiten`:'',stats.corteHistorico?`Se ignora desde la fila ${stats.corteHistorico} (REPETICIONES HECHAS). No se borran ni se archivan registros existentes.`:stats.listaSimple?'Este archivo de una sola hoja no tiene corte histórico. Verifica que solo incluya pendientes.':''].filter(Boolean);
       if(!confirm(`Vista previa: ${items.length} nuevos · ${updates.length} actualizaciones\n\n${sample||'(solo actualizaciones)'}${items.length>6?'\n…':''}${upSample?'\n\nSe modificarían (ID: campos):\n'+upSample+(updates.length>6?'\n…':''):''}${warn.length?'\n\n⚠ '+warn.join('\n⚠ '):''}\n\n¿Importar?`)) return;
       toast(t('loginLoading'));
       if(items.length) await insertRepeticionesRemote(items);
@@ -7455,7 +7468,7 @@ function importExcelRepeticiones(file, filterCode){
       await refreshRepeticiones();
       toast(`${t('imported')}: ${items.length} ${t('statusPending')} · ${stats.conColor} con color omitidos${updates.length?` · ${updates.length} actualizados`:''}${stats.sinCambios?` · ${stats.sinCambios} sin cambios`:''}${stats.sinId?` · ⚠ ${stats.sinId} sin ID`:''} · ${stats.columnas}`);
       renderRoot();
-    }catch(err){ console.error(err); toast(err&&err.message==='sin-hoja-repeticiones' ? 'No encontré los encabezados ID, NOMBRE, FOTÓGRAFO y OBSERVACIONES o MOTIVO en el Excel.' : t('errorImport')); }
+    }catch(err){ console.error(err); toast(err&&err.message==='sin-hoja-repeticiones' ? 'No encontré los encabezados ID, NOMBRE, FOTÓGRAFO y OBSERVACIONES o MOTIVO en el Excel.' : err?.message==='limite-historico-invalido' ? 'No se importó nada. Deja una sola fila «REPETICIONES HECHAS» debajo de los encabezados, aunque no haya histórico.' : t('errorImport')); }
   };
   reader.readAsArrayBuffer(file);
 }
