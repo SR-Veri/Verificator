@@ -124,11 +124,14 @@ const isPath=p=>typeof p==='string'&&p.startsWith('r2:forward-v3/');
 function dispose(){epoch++;for(const u of urls.values())URL.revokeObjectURL(u);urls.clear();}
 async function readPhotoBlob(path,code){
  if(!isPath(path)||!auth.active(code))return null;
- const e=epoch;
- const r=await auth.photo('/forward-read?'+new URLSearchParams({key:path.slice(3)}),code,{method:'GET'});
- const blob=await r.blob();if(e!==epoch||!auth.active(code))return null;
- if(!blob.type.startsWith('image/'))throw Error('Archivo de R2 no válido');
- return blob;
+ const e=epoch,ac=new AbortController(),t=setTimeout(()=>ac.abort(),30000);
+ try{
+  const r=await auth.photo('/forward-read?'+new URLSearchParams({key:path.slice(3)}),code,{method:'GET',signal:ac.signal});
+  const blob=await r.blob();if(e!==epoch||!auth.active(code))return null;
+  if(!blob.type.startsWith('image/'))throw Error('Formato de foto no disponible');
+  return blob;
+ }catch(err){if(ac.signal.aborted){const e=Error('La conexión tardó demasiado');e.status=408;throw e;}throw err;}
+ finally{clearTimeout(t);}
 }
 function operation(file,rep,value){
  if(value)return value;
@@ -1382,7 +1385,9 @@ html.veri-rep-search,html.veri-rep-search body{overscroll-behavior-y:none}
 .rep-review-shell{display:grid;grid-template-columns:minmax(250px,.8fr) minmax(0,1.5fr);gap:14px;align-items:stretch}
 .rep-review-info{padding:18px;display:flex;flex-direction:column;gap:12px}
 .rep-review-photo{min-height:360px;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;background:var(--input-bg);border-radius:18px}
-[data-review-original][hidden],[data-review-retry][hidden]{display:none!important}
+[data-review-original][hidden],[data-review-retry][hidden],[data-review-feedback-action][hidden]{display:none!important}
+.rep-photo-feedback{display:flex;align-items:center;flex-wrap:wrap;gap:6px;color:var(--text-2);font-size:13px}
+.rev-q[data-s="error"] i{animation:none}
 .rep-review-photo img{max-width:100%;max-height:68vh;object-fit:contain;cursor:grab;transform-origin:center center;user-select:none;-webkit-user-drag:none;touch-action:none;will-change:transform}
 .rep-review-inline-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:7px;margin-top:10px}
 .rep-review-inline-controls .btn{min-width:42px}
@@ -9529,7 +9534,7 @@ function veriOpenPhotoAccess(enroll, action=null) {
   dialog.setAttribute('aria-labelledby','veriPhotoDialogTitle');
   dialog.innerHTML = `<form>
     <h3 id="veriPhotoDialogTitle" tabindex="-1" autofocus>${enroll?'Crear PIN de fotos':'Ingresar PIN de fotos'}</h3>
-    ${action==='start'?'<p>Para iniciar o continuar esta repetición, activa las fotos con tu PIN. Después vuelve a tocar el botón de la repetición.</p>':action?'<p>No se enviaron las fotos. Ingresa tu PIN para activar el envío y vuelve a tocar Enviar.</p>':''}
+    ${action==='review'?'<p>Activa tu sesión de fotos en este computador para abrir las imágenes de Revisión.</p>':action==='start'?'<p>Para iniciar o continuar esta repetición, activa las fotos con tu PIN. Después vuelve a tocar el botón de la repetición.</p>':action?'<p>No se enviaron las fotos. Ingresa tu PIN para activar el envío y vuelve a tocar Enviar.</p>':''}
     ${enroll?`<p>Para proteger tu cuenta, primero pega el código de activación que te dio tu administrador. No necesitas abrir otra página.</p>
     <label>Código de activación<input name="invite" type="password" autocomplete="off" maxlength="64" pattern="[a-fA-F0-9]{64}" required></label>`:''}
     <label>${enroll?'PIN nuevo (6 dígitos)':'PIN de fotos (6 dígitos)'}<input name="pin" type="password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="${enroll?'new-password':'off'}" required></label>
@@ -9937,11 +9942,11 @@ function revResetPhotoCache(){
   revPhotoEpoch++; __revStageTok++; __revPre++; revBgQ.length=0; revCurPath=''; revStagePending=null;
   for(const u of revBlobCache.values())try{URL.revokeObjectURL(u);}catch(_){}
   for(const m of [revBlobCache,revThumbCache,revTierCache,revInflight,revRank,revFailed])m.clear();
-  revBytes.clear();revBytesTotal=0;revProcessed.clear();
+  revBytes.clear();revBytesTotal=0;revProcessed.clear();revPhotoErrors.clear();
   revPlan=[];
 }
 let revCurPath='', revStagePending=null, __revStageTok=0, __revPre=0, revBg=0; const revBgQ=[];
-const revRank=new Map(), revFailed=new Set(); let revPlan=[];
+const revRank=new Map(), revFailed=new Set(),revPhotoErrors=new Map(); let revPlan=[];
 /* Cuántas fotos completas se mantienen en memoria: menos en celular / modo ligero / ahorro de datos. */
 function revCap(){
   try{
@@ -10012,9 +10017,9 @@ function revFetchFull(path,high){
     if(epoch!==revPhotoEpoch||actor!==state.session)return '';
     if(!blob)throw Error('No hay acceso a esta foto');
     const o=URL.createObjectURL(blob);revBlobCache.set(path,o);revBytes.set(path,blob.size||0);revBytesTotal+=blob.size||0;
-    revProcessed.add(path);revFailed.delete(path);revBlobTrim();
+    revProcessed.add(path);revFailed.delete(path);revPhotoErrors.delete(path);revBlobTrim();
     revMakeThumb(path,blob,epoch);revPrePaint();return o;
-  }).catch(e=>{if(epoch===revPhotoEpoch&&actor===state.session){console.warn('No se pudo cargar la foto de revisión',e.message||e);revFailed.add(path);revPrePaint();}return '';})
+  }).catch(e=>{if(epoch===revPhotoEpoch&&actor===state.session){console.warn('No se pudo cargar la foto de revisión',e.message||e);revFailed.add(path);revPhotoErrors.set(path,Number(e?.status)||0);revPrePaint();}return '';})
     .finally(()=>{if(revInflight.get(path)===task)revInflight.delete(path);});
   revInflight.set(path,task);return task;
 }
@@ -10036,15 +10041,24 @@ function revFit(img,aspect){
 }
 function revSwap(img,src,lo,guard){
   return new Promise(res=>{
-    const im=new Image(); im.decoding='async';
-    im.onload=async()=>{
-      try{ if(im.decode) await im.decode(); }catch(e){}
-      if(guard&&!guard()) return res(false);
-      img.src=src; revFit(img,(im.naturalWidth||1)/(im.naturalHeight||1)); img.classList.toggle('rev-lo',!!lo); res(true);
+    const im=new Image();im.decoding='async';
+    const finish=ok=>{clearTimeout(timer);im.onload=im.onerror=null;res(ok);};
+    const timer=setTimeout(()=>finish(false),12000);
+    im.onload=()=>{
+      if(guard&&!guard())return finish(false);
+      img.src=src;revFit(img,(im.naturalWidth||1)/(im.naturalHeight||1));img.classList.toggle('rev-lo',!!lo);finish(true);
     };
-    im.onerror=()=>res(false);
-    im.src=src;
+    im.onerror=()=>finish(false);im.src=src;
   });
+}
+function revPhotoMessage(path,sessionOnline=true,status=0){
+  if(!path)return 'Esta foto no tiene un archivo vinculado.';
+  if(status===401||!sessionOnline)return 'Activa la sesión de fotos en este computador para abrir la imagen.';
+  if(status===403)return 'Esta sesión no tiene permiso para abrir el archivo.';
+  if(status===404)return 'Cloudflare no encontró el archivo de esta foto.';
+  if(status===408)return 'La conexión tardó demasiado al abrir la foto.';
+  if(status>=500)return 'El servicio de fotos no respondió. Vuelve a intentar.';
+  return 'No se pudo abrir esta foto. Puedes volver a intentar.';
 }
 function revHydrateStage(){
   const img=document.querySelector('[data-review-inline-image]'); if(!img){ revStagePending=null; return; }
@@ -10053,11 +10067,24 @@ function revHydrateStage(){
   const setB=(st,txt)=>{ if(!badge) return; badge.dataset.s=st; const t=badge.querySelector('span'); if(t&&txt) t.textContent=txt; };
   const alive=()=>img.isConnected&&tok===__revStageTok;
   const retry=stage?.querySelector('[data-review-retry]');
+  const msg=document.querySelector('[data-review-photo-feedback]');
+  const action=document.querySelector('[data-review-feedback-action]');
   const link=stage?.parentElement?.querySelector('[data-review-original]');
-  const linkTo=u=>{if(link&&u){link.href=u;link.hidden=false;}};
-  const failed=()=>{setB('lo','No se pudo cargar');if(retry)retry.hidden=false;};
-  if(retry){retry.hidden=true;retry.onclick=()=>{revHydrateStage();};}
+  const r2=window.veriR2Forward?.isPath(path)===true;
+  const allowed=()=>!r2||window.veriR2Forward?.active(state.session);
+  const linkTo=u=>{if(link&&u){link.href=u;link.hidden=false;}if(msg)msg.textContent='Foto cargada';if(action)action.hidden=true;};
+  const failed=()=>{
+    const access=allowed(), detail=revPhotoMessage(path,access,revPhotoErrors.get(path)||0);
+    setB('error','Foto sin cargar');if(msg)msg.textContent=detail;
+    if(retry){retry.hidden=false;retry.textContent=access?'Reintentar':'Ingresar PIN de fotos';}
+    if(action){action.hidden=false;action.textContent=access?'Reintentar foto':'Ingresar PIN de fotos';}
+  };
+  const again=()=>allowed()?revHydrateStage():veriOpenPhotoAccess(false,'review');
+  if(retry){retry.hidden=true;retry.onclick=again;}
+  if(action){action.hidden=true;action.onclick=again;}
+  if(msg)msg.textContent='Cargando foto…';
   revCurPath=path;
+  if(!allowed()){revStagePending=null;failed();return;}
   const have=revBlobTouch(path);
   if(have){
     // Pintar inmediatamente la vista ligera ya decodificada; luego el original.
@@ -10247,12 +10274,14 @@ function renderRepReview(){
   const ring=`<div class="rep-ring" role="img" title="${pName} · ${escapeHtml(r.codigoProducto||'')}" aria-label="Producto ${idx+1} de ${prods.length}"><svg viewBox="0 0 48 48"><circle class="trk" cx="24" cy="24" r="19"/><circle class="bar" cx="24" cy="24" r="19" style="--off:${(119.38*(1-(idx+1)/prods.length)).toFixed(2)}"/></svg><b>${totalPending}</b></div>`;
   const navBtns=`<div class="rep-review-nav"><button class="btn secondary rep-review-action" data-review-prev="${sel.key}" ${prods.length<2?'disabled':''} aria-label="Producto anterior">${idx===0&&prods.length>1?'↻ Ir al último':'← Anterior'}</button><button class="btn secondary rep-review-action" data-review-next="${sel.key}" ${prods.length<2?'disabled':''} aria-label="Producto siguiente">${idx>=prods.length-1&&prods.length>1?'↻ Volver al primero':'Siguiente →'}</button></div>`;
   const actBtns=`<button class="btn rep-review-action" data-review-approve="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'}>✓ Aprobar foto</button><button class="btn secondary rep-review-action" data-review-retake="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'}>↻ Devolver para repetir</button><button class="btn secondary rep-review-action" data-review-missing="${sel.reviewId}" ${(canAct&&mode==='multi')?'':'disabled'} title="Aprueba esta foto, pero avisa que aún falta fotografiar algo del producto">✓＋ Aprobar y marcar faltante</button><button class="btn secondary rep-review-action" data-review-discard="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'} style="color:var(--red)" title="Eliminar esta foto sin aprobarla ni devolverla">🗑 Descartar foto</button>${revUndoBtns(false)}`;
+  const photoFeedback=`<div class="rep-photo-feedback"><span data-review-photo-feedback role="status">${sel.path?'Cargando foto…':'Esta foto no tiene un archivo vinculado.'}</span> <button type="button" class="btn secondary sm" data-review-feedback-action hidden>Reintentar foto</button></div>`;
   const info = wide
-  ? `<section class="card glass rep-review-info rep-review-mini">${ring}<div class="rep-mini-count" title="Fotos aprobadas de este producto">${nOk}/${nTotal}</div><div class="rep-mini-title" title="${pName} · ${escapeHtml(r.codigoProducto||'')} · ${escapeHtml(r.codigoBarras||'')}"><span class="rep-mini-id">${escapeHtml(r.codigoProducto||'—')}</span><span class="rep-mini-name">${pName}</span><span class="rep-mini-bc">${escapeHtml(r.codigoBarras||'—')}</span></div><span class="rep-mini-sep"></span><button class="btn rep-review-action" data-review-approve="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'} title="Aprobar foto" aria-label="Aprobar foto">✓</button><button class="btn secondary rep-review-action" data-review-retake="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'} title="Devolver para repetir" aria-label="Devolver para repetir">↻</button><button class="btn secondary rep-review-action" data-review-missing="${sel.reviewId}" ${(canAct&&mode==='multi')?'':'disabled'} title="Aprobar y marcar faltante" aria-label="Aprobar y marcar faltante">✓＋</button><button class="btn secondary rep-review-action" data-review-discard="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'} title="Descartar foto" aria-label="Descartar foto">🗑</button>${revUndoBtns(true)}<button class="btn secondary rep-review-action" data-review-prev="${sel.key}" ${prods.length<2?'disabled':''} title="Producto anterior" aria-label="Producto anterior">←</button><button class="btn secondary rep-review-action" data-review-next="${sel.key}" ${prods.length<2?'disabled':''} title="Producto siguiente" aria-label="Producto siguiente">→</button></section>`
+  ? `<section class="card glass rep-review-info rep-review-mini">${ring}<div class="rep-mini-count" title="Fotos aprobadas de este producto">${nOk}/${nTotal}</div><div class="rep-mini-title" title="${pName} · ${escapeHtml(r.codigoProducto||'')} · ${escapeHtml(r.codigoBarras||'')}"><span class="rep-mini-id">${escapeHtml(r.codigoProducto||'—')}</span><span class="rep-mini-name">${pName}</span><span class="rep-mini-bc">${escapeHtml(r.codigoBarras||'—')}</span></div><span class="rep-mini-sep"></span><button class="btn rep-review-action" data-review-approve="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'} title="Aprobar foto" aria-label="Aprobar foto">✓</button><button class="btn secondary rep-review-action" data-review-retake="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'} title="Devolver para repetir" aria-label="Devolver para repetir">↻</button><button class="btn secondary rep-review-action" data-review-missing="${sel.reviewId}" ${(canAct&&mode==='multi')?'':'disabled'} title="Aprobar y marcar faltante" aria-label="Aprobar y marcar faltante">✓＋</button><button class="btn secondary rep-review-action" data-review-discard="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'} title="Descartar foto" aria-label="Descartar foto">🗑</button>${revUndoBtns(true)}<button class="btn secondary rep-review-action" data-review-prev="${sel.key}" ${prods.length<2?'disabled':''} title="Producto anterior" aria-label="Producto anterior">←</button><button class="btn secondary rep-review-action" data-review-next="${sel.key}" ${prods.length<2?'disabled':''} title="Producto siguiente" aria-label="Producto siguiente">→</button>${photoFeedback}</section>`
   : `<section class="card glass rep-review-info"><div class="rep-review-head">${ring}<div><strong>Revisión de repeticiones</strong><div class="small-note" style="margin-top:2px">Producto ${idx+1} de ${prods.length} · ${totalPending} foto${totalPending===1?'':'s'} pendiente${totalPending===1?'':'s'} en total</div></div></div>
     <div><div class="small-note">PRODUCTO</div><h2 style="font-size:22px;margin:4px 0 10px">${pName}</h2><div class="rep-detail"><strong>Código:</strong> ${escapeHtml(r.codigoProducto||'—')}</div><div class="rep-detail"><strong>Código de barras:</strong> ${escapeHtml(r.codigoBarras||'—')}</div><div class="rep-detail"><strong>Fotógrafo original:</strong> ${escapeHtml(r.fotografo||'—')}</div></div>
     <div class="rep-prod-prog"><div class="rep-prod-prog-top"><strong>Fotos de este producto</strong><span>${nOk} de ${nTotal} aprobadas${nRet?` · ${nRet} por repetir`:''}</span></div><div class="rep-review-progress"><span style="width:${pct}%"></span></div></div>
     <div class="rep-sel-box"><div class="small-note">FOTO ${pos} DE ${nTotal} · ${stLabel}</div><div class="rep-detail"><strong>Foto de repetición tomada por:</strong> ${escapeHtml(who)}</div><div class="rep-detail"><strong>Archivo:</strong> ${escapeHtml(sel.nombreArchivo||String(sel.path||'').split('/').pop())}</div></div>
+    ${photoFeedback}
     ${reasonBanners}
     <div class="row wrap" style="gap:8px">${actBtns}</div>${navBtns}<div class="small-note">Cada motivo se archiva cuando se aprueban todas sus fotos. La descarga usa el código del producto.</div></section>`;
   const thumbs=photos.map((p,i)=>{const u=p.path;const mark=p.estado==='aprobada'?'✓':p.estado==='repetir'?'↻':'';
