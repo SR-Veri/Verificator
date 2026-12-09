@@ -10006,22 +10006,36 @@ function revProdMatch(pr,idx){
   return true;
 }
 function getReviewProducts(ignoreFilters){
-  const seen=new Set(), out=[];
+  const seen=new Set(), groups=new Map(), idx=repTakenIndex();
   getPendingPhotoReviewItems().forEach(it=>{
-    const r=it.repetition||it, k=String(r.id); if(seen.has(k)) return; seen.add(k);
-    const photos=revProductPhotos(r); if(photos.length) out.push({rep:r,photos});
+    const r=it.repetition||it, rowId=String(r.id);
+    if(seen.has(rowId)) return;
+    seen.add(rowId);
+    if(!ignoreFilters&&!revProdMatch({rep:r},idx)) return;
+    const photos=revProductPhotos(r);
+    if(!photos.some(p=>p.estado==='pendiente')) return;
+    const key=repProductGroupKey(r);
+    if(!groups.has(key)) groups.set(key,{key,rep:r,reps:[],photos:[]});
+    const group=groups.get(key);
+    group.reps.push(r);
+    photos.forEach(p=>group.photos.push(p));
   });
-  const __xi=repTakenIndex();
-  const res=ignoreFilters?out:out.filter(pr=>revProdMatch(pr,__xi));
-  return xSort(res,state.rvX,__xi,pr=>pr.rep);
+  return xSort([...groups.values()],state.rvX,idx,pr=>pr.rep);
+}
+function revIndexForRep(P,id){
+  return P.findIndex(pr=>pr.reps.some(r=>String(r.id)===String(id)));
+}
+function revKeepGroup(){
+  const i=getReviewProducts().findIndex(pr=>pr.key===state.__revCurId);
+  if(i>=0) state.repReviewIndex=i;
 }
 /* Firma de la cola visible: sirve para repintar la revisión solo cuando algo cambió de verdad. */
-function revQueueSig(){ return getReviewProducts().map(pr=>pr.rep.id+':'+pr.photos.map(p=>p.key+p.estado+(p.motivo||'')).join(',')).join('|')+'#'+getReviewProducts(true).length; }
+function revQueueSig(){ return getReviewProducts().map(pr=>pr.key+':'+pr.photos.map(p=>p.key+p.estado+(p.motivo||'')).join(',')).join('|')+'#'+getReviewProducts(true).length; }
 function renderRevFilters(){
   const all=getReviewProducts(true), shown=getReviewProducts().length;
-  const codes=[...new Set(all.flatMap(pr=>[pr.rep.fotografo].concat(pr.photos.map(p=>p.subidoPor))).filter(Boolean))].sort();
-  const dates=[...new Set(all.map(pr=>repDateKey(pr.rep)).filter(Boolean))].sort().reverse();
-  const stores=[...new Set(all.map(pr=>repStoreKey(pr.rep)).filter(Boolean))].sort();
+  const codes=[...new Set(all.flatMap(pr=>pr.reps.map(r=>r.fotografo).concat(pr.photos.map(p=>p.subidoPor))).filter(Boolean))].sort();
+  const dates=[...new Set(all.flatMap(pr=>pr.reps.map(repDateKey)).filter(Boolean))].sort().reverse();
+  const stores=[...new Set(all.flatMap(pr=>pr.reps.map(repStoreKey)).filter(Boolean))].sort();
   const nActive=[state.rvFilterCode,state.rvFilterStore,state.rvFilterCat].filter(Boolean).length+xCount(state.rvX);
   const o=(v,l,cur)=>`<option value="${escapeHtml(v)}" ${cur===v?'selected':''}>${escapeHtml(l)}</option>`;
   return `<div class="card glass" style="padding:10px 12px;margin-bottom:10px">
@@ -10033,7 +10047,7 @@ function renderRevFilters(){
     </div>
     <div class="rev-pre" data-rev-pre style="display:none" role="status" aria-live="polite"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><circle class="rev-pre-bg" cx="11" cy="11" r="9"/><circle class="rev-pre-arc" cx="11" cy="11" r="9" transform="rotate(-90 11 11)"/></svg><span class="rev-pre-txt small-note"></span></div>
     <div class="rep-filter-panel ${state.rvFiltersOpen?'open':''}" id="rvFilterPanel"><div class="rep-filter-inner"><div class="rep-filter-grid">
-      ${xFiltersHTML('rv',state.rvX,{orig:state.rvFilterCode,store:state.rvFilterStore,cat:state.rvFilterCat},all.map(pr=>pr.rep),repTakenIndex(),xCaps('rv'))}
+      ${xFiltersHTML('rv',state.rvX,{orig:state.rvFilterCode,store:state.rvFilterStore,cat:state.rvFilterCat},all.flatMap(pr=>pr.reps),repTakenIndex(),xCaps('rv'))}
     </div></div></div>
   </div>`;
 }
@@ -10044,7 +10058,7 @@ function revAfterPoll(){
   if(state.repView!=='review') return;
   const el=document.activeElement; if(el&&/INPUT|TEXTAREA|SELECT/.test(el.tagName||'')) return;
   if(revQueueSig()===state.__revSig) return;
-  const P=getReviewProducts(), cur=state.__revCurId, i=cur?P.findIndex(pr=>String(pr.rep.id)===cur):-1;
+  const P=getReviewProducts(), cur=state.__revCurId, i=cur?P.findIndex(pr=>pr.key===cur):-1;
   if(i>=0) state.repReviewIndex=i;
   render();
 }
@@ -10055,9 +10069,10 @@ function renderRepReview(){
   if(!prods.length && revFilterOn() && getReviewProducts(true).length) return renderRevFilters()+`<div class="card glass" style="padding:28px;text-align:center"><h3 style="margin:0 0 6px">Ningún producto pendiente coincide</h3><p class="small-note">Cambia la búsqueda o los filtros.</p></div>`;
   if(!prods.length) return `<div class="card glass" style="padding:28px;text-align:center"><div style="font-size:28px;margin-bottom:8px">✓</div><h3 style="margin:0 0 6px">Todo revisado por ahora</h3><p class="small-note">No hay fotografías pendientes de revisión.</p>${revUndoBtns(false,true)?`<div class="rep-review-nav" style="margin-top:14px;justify-content:center">${revUndoBtns(false,true)}</div>`:''}</div>`;
   const idx=Math.max(0,Math.min(state.repReviewIndex||0,prods.length-1)); state.repReviewIndex=idx;
-  const prod=prods[idx], r=prod.rep, photos=prod.photos;
+  const prod=prods[idx], photos=prod.photos;
   const sel=photos.find(p=>p.key===state.repReviewPhoto)||photos.find(p=>p.estado==='pendiente')||photos[0];
   state.repReviewPhoto=sel.key;
+  const r=sel.repetition||prod.rep;
   const url=veriPhotoUrl(sel.path);
   const mode=sel.legacy?'legacy':'multi';
   const nTotal=photos.length, nOk=photos.filter(p=>p.estado==='aprobada').length, nRet=photos.filter(p=>p.estado==='repetir').length;
@@ -10069,12 +10084,13 @@ function renderRepReview(){
   const reason=sel.motivo||(sel.legacy?r.revisionMotivo:'')||'';
   const stLabel=sel.estado==='aprobada'?'Aprobada':sel.estado==='repetir'?'Devuelta al fotógrafo (esperando nueva foto)':'Pendiente de revisión';
   const pName=escapeHtml(r.nombreProducto||'Producto sin nombre');
-  state.__revCurId=String(r.id);
+  state.__revCurId=prod.key;
   const retReasons=[]; photos.forEach((p,i)=>{ const parts=String(p.motivo||'').split(' | ').map(x=>x.trim()).filter(Boolean); parts.forEach((m,k)=>retReasons.push({n:i+1,k:k+1,of:parts.length,m})); });
-  if(!retReasons.length && photos.some(p=>p.legacy) && r.revisionMotivo) retReasons.push({n:0,m:r.revisionMotivo});
-  const reasonBanners=`<div class="warning-banner"><span><strong>Motivo original de la repetición</strong><br>${escapeHtml(r.motivo||'No se indicó un motivo.')}</span></div>`+(repMissingText(r)?`<div class="warning-banner"><span><strong>Faltante pedido al fotógrafo</strong><br>${escapeHtml(repMissingText(r))}</span></div>`:'')+retReasons.map(x=>`<div class="warning-banner"><span><strong>${x.of>1?`Devolución ${x.k} de ${x.of}`:'Motivo de devolución'}${x.n?` · foto ${x.n}`:''}</strong><br>${escapeHtml(x.m)}</span></div>`).join('');
-  const wideReasons=(wide&&retReasons.length)?`<div class="card glass" style="padding:10px 12px;margin-bottom:10px">${reasonBanners}</div>`:'';
-  const loopNote=(state.repRevLoop&&String(state.repRevLoop.repId)===String(r.id))?`<div class="warning-banner" style="margin-bottom:10px"><span>↻ <strong>${escapeHtml(state.repRevLoop.text)}</strong></span></div>`:'';
+  if(!retReasons.length && sel.legacy && r.revisionMotivo) retReasons.push({n:0,m:r.revisionMotivo});
+  const joinedMotives=prod.reps.length>1?`<div class="rep-detail"><strong>Motivos en revisión (${prod.reps.length}):</strong><ul style="margin:4px 0 8px;padding-left:20px">${prod.reps.map(m=>`<li${String(m.id)===String(r.id)?' style="font-weight:700"':''}>${escapeHtml(m.motivo||'Sin motivo')} · ${escapeHtml(m.fotografo||'—')}</li>`).join('')}</ul></div>`:'';
+  const reasonBanners=joinedMotives+`<div class="warning-banner"><span><strong>Motivo de la foto seleccionada</strong><br>${escapeHtml(r.motivo||'No se indicó un motivo.')}</span></div>`+(repMissingText(r)?`<div class="warning-banner"><span><strong>Faltante pedido al fotógrafo</strong><br>${escapeHtml(repMissingText(r))}</span></div>`:'')+retReasons.map(x=>`<div class="warning-banner"><span><strong>${x.of>1?`Devolución ${x.k} de ${x.of}`:'Motivo de devolución'}${x.n?` · foto ${x.n}`:''}</strong><br>${escapeHtml(x.m)}</span></div>`).join('');
+  const wideReasons=(wide&&(retReasons.length||prod.reps.length>1))?`<div class="card glass" style="padding:10px 12px;margin-bottom:10px">${reasonBanners}</div>`:'';
+  const loopNote=(state.repRevLoop&&state.repRevLoop.groupKey===prod.key)?`<div class="warning-banner" style="margin-bottom:10px"><span>↻ <strong>${escapeHtml(state.repRevLoop.text)}</strong></span></div>`:'';
   const ring=`<div class="rep-ring" role="img" title="${pName} · ${escapeHtml(r.codigoProducto||'')}" aria-label="Producto ${idx+1} de ${prods.length}"><svg viewBox="0 0 48 48"><circle class="trk" cx="24" cy="24" r="19"/><circle class="bar" cx="24" cy="24" r="19" style="--off:${(119.38*(1-(idx+1)/prods.length)).toFixed(2)}"/></svg><b>${totalPending}</b></div>`;
   const navBtns=`<div class="rep-review-nav"><button class="btn secondary rep-review-action" data-review-prev="${sel.key}" ${prods.length<2?'disabled':''} aria-label="Producto anterior">${idx===0&&prods.length>1?'↻ Ir al último':'← Anterior'}</button><button class="btn secondary rep-review-action" data-review-next="${sel.key}" ${prods.length<2?'disabled':''} aria-label="Producto siguiente">${idx>=prods.length-1&&prods.length>1?'↻ Volver al primero':'Siguiente →'}</button></div>`;
   const actBtns=`<button class="btn rep-review-action" data-review-approve="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'}>✓ Aprobar foto</button><button class="btn secondary rep-review-action" data-review-retake="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'}>↻ Devolver para repetir</button><button class="btn secondary rep-review-action" data-review-missing="${sel.reviewId}" ${(canAct&&mode==='multi')?'':'disabled'} title="Aprueba esta foto, pero avisa que aún falta fotografiar algo del producto">✓＋ Aprobar y marcar faltante</button><button class="btn secondary rep-review-action" data-review-discard="${sel.reviewId}" data-review-photo-mode="${mode}" ${canAct?'':'disabled'} style="color:var(--red)" title="Eliminar esta foto sin aprobarla ni devolverla">🗑 Descartar foto</button>${revUndoBtns(false)}`;
@@ -10085,7 +10101,7 @@ function renderRepReview(){
     <div class="rep-prod-prog"><div class="rep-prod-prog-top"><strong>Fotos de este producto</strong><span>${nOk} de ${nTotal} aprobadas${nRet?` · ${nRet} por repetir`:''}</span></div><div class="rep-review-progress"><span style="width:${pct}%"></span></div></div>
     <div class="rep-sel-box"><div class="small-note">FOTO ${pos} DE ${nTotal} · ${stLabel}</div><div class="rep-detail"><strong>Foto de repetición tomada por:</strong> ${escapeHtml(who)}</div><div class="rep-detail"><strong>Archivo:</strong> ${escapeHtml(sel.nombreArchivo||String(sel.path||'').split('/').pop())}</div></div>
     ${reasonBanners}
-    <div class="row wrap" style="gap:8px">${actBtns}</div>${navBtns}<div class="small-note">El producto se archiva automáticamente cuando todas sus fotos están aprobadas. La descarga usa el código del producto.</div></section>`;
+    <div class="row wrap" style="gap:8px">${actBtns}</div>${navBtns}<div class="small-note">Cada motivo se archiva cuando se aprueban todas sus fotos. La descarga usa el código del producto.</div></section>`;
   const thumbs=photos.map((p,i)=>{const u=veriPhotoUrl(p.path);const mark=p.estado==='aprobada'?'✓':p.estado==='repetir'?'↻':'';
     return `<button type="button" class="rep-thumb st-${p.estado} ${p.key===sel.key?'active':''}" data-review-thumb="${p.key}" title="Foto ${i+1} · ${p.estado==='aprobada'?'aprobada':p.estado==='repetir'?'devuelta':'pendiente'}" aria-label="Ver foto ${i+1} de ${nTotal}">${u?`<img ${revThumbCache.get(p.path)?`src="${revThumbCache.get(p.path)}" `:''}data-rev-path="${escapeHtml(p.path)}" alt="Foto ${i+1}" loading="lazy" decoding="async" fetchpriority="low">`:''}<span class="n">${i+1}</span>${mark?`<span class="st">${mark}</span>`:''}</button>`;}).join('');
   const photoArrows=nTotal>1?`<span class="rep-photo-count">${pos} / ${nTotal}</span><button type="button" class="rep-photo-arrow l" data-review-photo-arrow="-1" aria-label="Foto anterior" title="${pos===1?'Ir a la última foto':'Foto anterior'}">‹</button><button type="button" class="rep-photo-arrow r" data-review-photo-arrow="1" aria-label="Foto siguiente" title="${pos===nTotal?'Volver a la primera foto':'Foto siguiente'}">›</button>`:'';
@@ -10626,8 +10642,8 @@ async function revApply(entry,dir){
     }
   }
   try{ await refreshRepPhotos(); }catch(e2){ console.warn(e2); }
-  let P=getReviewProducts(), i=P.findIndex(pr=>String(pr.rep.id)===String(entry.repId));
-  if(i<0 && revFilterOn()){ revClearFilters(); P=getReviewProducts(); i=P.findIndex(pr=>String(pr.rep.id)===String(entry.repId)); }
+  let P=getReviewProducts(), i=revIndexForRep(P,entry.repId);
+  if(i<0 && revFilterOn()){ revClearFilters(); P=getReviewProducts(); i=revIndexForRep(P,entry.repId); }
   if(i>=0) state.repReviewIndex=i;
   state.repReviewPhoto=(dir==='undo'&&i>=0)?((entry.mode==='multi'?'f':'r')+entry.id):null;
 }
@@ -12223,8 +12239,8 @@ function bindTabEvents(){
     const rvNav=(dir)=>{
       const P=getReviewProducts(), n=P.length; if(!n) return;
       let i=Math.min(state.repReviewIndex||0,n-1); state.repRevLoop=null;
-      if(dir>0){ if(i>=n-1){ if(n>1){ i=0; state.repRevLoop={repId:P[0].rep.id,text:'Terminaste la lista y empezaste de nuevo desde el primero.'}; toast('↻ Empezaste de nuevo desde el primer producto'); } } else i++; }
-      else { if(i<=0){ if(n>1){ i=n-1; state.repRevLoop={repId:P[i].rep.id,text:'Volviste al último producto de la lista.'}; toast('↻ Volviste al último producto'); } } else i--; }
+      if(dir>0){ if(i>=n-1){ if(n>1){ i=0; state.repRevLoop={groupKey:P[0].key,text:'Terminaste la lista y empezaste de nuevo desde el primero.'}; toast('↻ Empezaste de nuevo desde el primer producto'); } } else i++; }
+      else { if(i<=0){ if(n>1){ i=n-1; state.repRevLoop={groupKey:P[i].key,text:'Volviste al último producto de la lista.'}; toast('↻ Volviste al último producto'); } } else i--; }
       state.repReviewIndex=i; state.repReviewPhoto=null; render();
     };
     document.querySelectorAll('[data-review-next]').forEach(b=>b.onclick=()=>rvNav(1));
@@ -12239,7 +12255,7 @@ function bindTabEvents(){
       b.addEventListener('pointerdown',e=>e.stopPropagation()); b.addEventListener('dblclick',e=>{e.preventDefault();e.stopPropagation();});
       b.onclick=(e)=>{
         e.stopPropagation(); const dir=Number(b.dataset.reviewPhotoArrow)||1;
-        const P=getReviewProducts(), pr=P.find(x=>String(x.rep.id)===String(state.__revCurId))||P[Math.min(state.repReviewIndex||0,P.length-1)]; if(!pr) return;
+        const P=getReviewProducts(), pr=P.find(x=>x.key===state.__revCurId)||P[Math.min(state.repReviewIndex||0,P.length-1)]; if(!pr) return;
         const ph=pr.photos, n=ph.length; if(n<2) return;
         let i=ph.findIndex(p=>p.key===state.repReviewPhoto); if(i<0) i=0;
         const j=(i+dir+n)%n;
@@ -12284,7 +12300,7 @@ function bindTabEvents(){
       const end=e=>{ if(e.type==='pointerup'&&tapS&&!tapS.m&&pts.size===1&&Date.now()-tapS.t<350){ const n=Date.now(); if(lastTap&&n-lastTap.t<400&&Math.hypot(lastTap.x-e.clientX,lastTap.y-e.clientY)<45){ toggleZoom(e.clientX,e.clientY); lastTap=null; } else lastTap={t:n,x:e.clientX,y:e.clientY}; } tapS=null; pts.delete(e.pointerId); if(pts.size<2) pin=null; if(pts.size===1){ const r1=[...pts.values()][0]; drag={x:r1.x,y:r1.y,ox:Number(img.dataset.x||0),oy:Number(img.dataset.y||0)}; } else if(pts.size===0) drag=null; };
       stage?.addEventListener('pointerup',end); stage?.addEventListener('pointercancel',end);
     });
-    document.querySelectorAll('[data-review-approve]').forEach(b=>b.onclick=async()=>{const id=b.dataset.reviewApprove;const mode=b.dataset.reviewPhotoMode;const item=mode==='multi'?state.repetitionPhotos.find(x=>String(x.id)===String(id)):null;const r=item?state.repeticiones.find(x=>String(x.id)===String(item.repeticionId)):state.repeticiones.find(x=>String(x.id)===String(id));const path=item?.path||r?.fotoPath;const __prev=item?{kind:'approve',mode:'multi',id:item.id,repId:item.repeticionId,prev:{estado:item.estado,motivo:item.motivo||''}}:{kind:'approve',mode:'legacy',id,repId:id,prevRepEstado:r?r.estado:undefined};const url=path?veriPhotoUrl(path):'';if(url) downloadApprovedPhoto(url,safePhotoFilename({...r,path}));try{const now=new Date().toISOString();if(item){await patchRepPhoto(item.id,{estado:'aprobada',estado_revision:'aprobada',revisada_en:now,fecha_revision:now,revisada_por:normalize(state.session||''),revisado_por:normalize(state.session||''),aprobada_en:now,eliminar_despues_de:new Date(Date.now()+86400000).toISOString()});await syncRepetitionCompletion(item.repeticionId);}else{await patchPhotoReview(id,{revision_estado:'aprobada',revision_motivo:'',revision_por:normalize(state.session||''),revision_fecha:now});if(r)r.estado='sent';}await refreshRepPhotos();revPush(__prev);state.repReviewPhoto=null;state.repReviewWide=false;toast('Foto aprobada; descarga iniciada · puedes deshacer');render();}catch(e){console.error(e);toast('No se pudo aprobar la foto.');}});
+    document.querySelectorAll('[data-review-approve]').forEach(b=>b.onclick=async()=>{const id=b.dataset.reviewApprove;const mode=b.dataset.reviewPhotoMode;const item=mode==='multi'?state.repetitionPhotos.find(x=>String(x.id)===String(id)):null;const r=item?state.repeticiones.find(x=>String(x.id)===String(item.repeticionId)):state.repeticiones.find(x=>String(x.id)===String(id));const path=item?.path||r?.fotoPath;const __prev=item?{kind:'approve',mode:'multi',id:item.id,repId:item.repeticionId,prev:{estado:item.estado,motivo:item.motivo||''}}:{kind:'approve',mode:'legacy',id,repId:id,prevRepEstado:r?r.estado:undefined};const url=path?veriPhotoUrl(path):'';if(url) downloadApprovedPhoto(url,safePhotoFilename({...r,path}));try{const now=new Date().toISOString();if(item){await patchRepPhoto(item.id,{estado:'aprobada',estado_revision:'aprobada',revisada_en:now,fecha_revision:now,revisada_por:normalize(state.session||''),revisado_por:normalize(state.session||''),aprobada_en:now,eliminar_despues_de:new Date(Date.now()+86400000).toISOString()});await syncRepetitionCompletion(item.repeticionId);}else{await patchPhotoReview(id,{revision_estado:'aprobada',revision_motivo:'',revision_por:normalize(state.session||''),revision_fecha:now});if(r)r.estado='sent';}await refreshRepPhotos();revPush(__prev);revKeepGroup();state.repReviewPhoto=null;state.repReviewWide=false;toast('Foto aprobada; descarga iniciada · puedes deshacer');render();}catch(e){console.error(e);toast('No se pudo aprobar la foto.');}});
     document.querySelectorAll('[data-review-missing]').forEach(b=>b.onclick=async()=>{
       if(b.dataset.busy==='1') return;
       const item=state.repetitionPhotos.find(x=>String(x.id)===String(b.dataset.reviewMissing));
@@ -12301,7 +12317,7 @@ function bindTabEvents(){
         await patchPhotoReview(item.repeticionId,{revision_estado:'repetir',revision_motivo:'FALTA: '+m,revision_por:who,revision_fecha:now});
         await syncRepetitionCompletion(item.repeticionId);
         await refreshRepPhotos(); revPush(entry);
-        state.repReviewPhoto=null; state.repReviewWide=false; toast('Foto aprobada · el producto vuelve a Pendientes con el faltante · puedes deshacer'); render();
+        revKeepGroup(); state.repReviewPhoto=null; state.repReviewWide=false; toast('Foto aprobada · el producto vuelve a Pendientes con el faltante · puedes deshacer'); render();
       }catch(e){ console.error(e); toast('No se pudo marcar el faltante'+(e&&e.message?': '+String(e.message).slice(0,100):'.')); }
       finally{ delete b.dataset.busy; }
     });
@@ -12341,7 +12357,7 @@ function bindTabEvents(){
         const h=revHist(), keep=e=>!(String(e.id)===String(id)&&(e.mode==='multi')===!legacy);
         h.undo=h.undo.filter(keep); h.redo=h.redo.filter(keep);
         try{ await refreshRepPhotos(); }catch(e3){ console.warn(e3); }
-        toast('Foto descartada'); state.repReviewPhoto=null; state.repReviewWide=false; render();
+        toast('Foto descartada'); revKeepGroup(); state.repReviewPhoto=null; state.repReviewWide=false; render();
       }catch(e){ console.error(e); toast('No se pudo descartar la foto'+(e&&e.message?': '+String(e.message).slice(0,100):'.')); }
       finally{ delete b.dataset.busy; }
     });
@@ -12372,7 +12388,7 @@ function bindTabEvents(){
           await patchPhotoReview(b.dataset.reviewRetake,{revision_estado:'repetir',revision_motivo:m,revision_por:who,revision_fecha:now});
         }
         try{ await refreshRepPhotos(); }catch(e2){ console.warn(e2); }
-        if(entry) revPush(entry); toast('Foto devuelta con motivo · puedes deshacer'); state.repReviewPhoto=null; state.repReviewWide=false; render(); // la foto devuelta sale de la cola y aparece la siguiente
+        if(entry) revPush(entry); toast('Foto devuelta con motivo · puedes deshacer'); revKeepGroup(); state.repReviewPhoto=null; state.repReviewWide=false; render(); // la foto devuelta sale de la cola y aparece la siguiente
       }catch(e){ console.error(e); toast('No se pudo devolver la foto'+(e&&e.message?': '+String(e.message).slice(0,100):'.')); }
       finally{ delete b.dataset.busy; }
     });
