@@ -1255,6 +1255,9 @@ input[type=text],input[type=search],select,textarea{border-radius:15px;backgroun
 /* ===== Mobile layout stability ===== */
 html,body{width:100%;max-width:100%;overflow-x:hidden;overscroll-behavior-x:none;}
 html.veri-rep-search,html.veri-rep-search body{overscroll-behavior-y:none}
+html.veri-rep-compact #repSearchResults .rep-item{content-visibility:auto;contain-intrinsic-size:auto 170px;}
+html.veri-rep-compact #repSearchResults :is(.rep-item,.chip,.btn){backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}
+
 @media(max-width:700px){#app #repSearchInput{font-size:16px!important}}
 .layout,.app{min-width:0;max-width:100%;}
 .app{box-sizing:border-box;}
@@ -8754,7 +8757,27 @@ function veriRestoreForms(snap){
   if(needSug){ try{ updateNamingSuggestion(); }catch(e){} }
 }
 const REP_SEARCH_MEMORY='veri_rep_search_tab_v1';
-let repSearchMemoryOwner=null;
+let repSearchMemoryOwner=null,repRestoreTop=0,repCompactLimit=24,repCompactKey='',repSaveTimer=0;
+function repCompactIphone(){
+  try{return /iPhone/i.test(navigator.userAgent)&&window.devicePixelRatio>0&&window.devicePixelRatio<=2;}catch(_){return false;}
+}
+function repListHasCriteria(){
+  return !!(String(state.repSearch||'').trim()||state.repFilterCode||state.repFilterStore||state.repFilterCategory||state.repX?.from||state.repX?.to);
+}
+function repListPageKey(){
+  return JSON.stringify([state.repFilterStatus,state.repFilterCode,state.repFilterStore,state.repFilterCategory,state.repSearch,state.repX]);
+}
+function repRestoreScroll(){
+  if(!repRestoreTop)return;
+  const y=repRestoreTop;repRestoreTop=0;
+  requestAnimationFrame(()=>{if(state.tab==='rep'&&state.repView==='list'&&document.scrollingElement)document.scrollingElement.scrollTop=y;});
+}
+window.addEventListener('scroll',()=>{
+  if(!repCompactIphone()||state.tab!=='rep'||state.repView!=='list'||!state.session||state.repCapture)return;
+  clearTimeout(repSaveTimer);repSaveTimer=setTimeout(repSaveSearch,200);
+},{passive:true});
+window.addEventListener('pagehide',()=>{if(repCompactIphone()&&state.tab==='rep'&&state.repView==='list')repSaveSearch();});
+
 function repSearchMemory(){
   const owner=normalize(state.session||'');
   if(!owner)return;
@@ -8764,10 +8787,22 @@ function repSearchMemory(){
     repSearchMemoryOwner=owner;
     try{
       const saved=JSON.parse(sessionStorage.getItem(REP_SEARCH_MEMORY)||'null');
-      if(first&&saved?.owner===owner&&saved.active&&typeof saved.q==='string'&&saved.q.trim()&&state.tab==='home'&&toolVisible('rep')){
+      if(first&&saved?.owner===owner&&saved.active&&typeof saved.q==='string'&&(saved.q.trim()||saved.list===true)&&state.tab==='home'&&toolVisible('rep')){
         state.repSearch=saved.q.slice(0,256);
         if(['pending','taken','sent','archived','all'].includes(saved.status))state.repFilterStatus=saved.status;
         state.tab='rep';state.repView='list';
+        if(repCompactIphone()&&saved.list===true){
+          for(const [target,pos] of [['repFilterCode','code'],['repFilterStore','store'],['repFilterCategory','cat']]){
+            if(typeof saved[pos]==='string')state[target]=saved[pos].slice(0,128);
+          }
+          if(saved.x&&state.repX){
+            for(const k of ['from','to'])if(typeof saved.x[k]==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(saved.x[k]))state.repX[k]=saved.x[k];
+            for(const [k,opts] of [['role',['orig','rep','all']],['dmode',['day','range']],['dateBy',['orig','taken']],['by',['orig','taken']],['dir',['asc','desc']]])if(opts.includes(saved.x[k]))state.repX[k]=saved.x[k];
+          }
+          repRestoreTop=Math.max(0,Math.min(120000,Number(saved.top)||0));
+          repCompactLimit=Math.max(24,Math.min(1200,Number(saved.limit)||24));
+          repCompactKey=repListPageKey();
+        }
       }
     }catch(_){}
   }
@@ -8775,17 +8810,21 @@ function repSearchMemory(){
 }
 function repSaveSearch(){
   const owner=normalize(state.session||''), q=String(state.repSearch||'').slice(0,256);
-  const active=!!(owner&&q.trim()&&state.tab==='rep'&&state.repView==='list');
+  const compact=repCompactIphone()&&state.tab==='rep'&&state.repView==='list';
+  const active=!!(owner&&state.tab==='rep'&&state.repView==='list'&&(q.trim()||compact));
   document.documentElement.classList.toggle('veri-rep-search',active);
+  document.documentElement.classList.toggle('veri-rep-compact',!!(owner&&compact));
   try{
-    if(owner&&active)sessionStorage.setItem(REP_SEARCH_MEMORY,JSON.stringify({owner,q,active,status:state.repFilterStatus}));
+    if(owner&&active)sessionStorage.setItem(REP_SEARCH_MEMORY,JSON.stringify({owner,q,active,status:state.repFilterStatus,
+      ...(compact?{list:true,code:state.repFilterCode,store:state.repFilterStore,cat:state.repFilterCategory,x:state.repX,limit:repCompactLimit,top:repRestoreTop||document.scrollingElement?.scrollTop||0}:{})}));
     else sessionStorage.removeItem(REP_SEARCH_MEMORY);
   }catch(_){}
 }
 function repRenderBackground(){
+  if(repCompactIphone()&&state.repCapture&&state.tab==='rep'&&state.repView==='list')return;
   const input=document.getElementById('repSearchInput');
   if(state.session&&state.tab==='rep'&&state.repView==='list'&&toolVisible('rep')&&input&&
-      (document.activeElement===input||String(state.repSearch||'').trim())&&
+      !state.repCapture&&(document.activeElement===input||repListHasCriteria()||repCompactIphone())&&
       input.value===(state.repSearch||'')&&repRefreshSearchInPlace(true))return;
   render();
 }
@@ -8796,10 +8835,11 @@ function render(){
   if(state.session&&state.tab==='rep'&&state.repView==='list'&&active?.id==='repSearchInput'&&
      toolVisible('rep')&&active.value===(state.repSearch||'')&&repRefreshSearchInPlace()) return;
   const scroller=document.scrollingElement;
-  const keep=state.tab==='rep'&&state.repView==='list'&&String(state.repSearch||'').trim()&&document.getElementById('repSearchInput')?.value===state.repSearch;
+  const keep=state.tab==='rep'&&state.repView==='list'&&(repListHasCriteria()||repCompactIphone())&&document.getElementById('repSearchInput')?.value===state.repSearch;
   const top=keep&&scroller?scroller.scrollTop:0;
   const __snap=veriSnapForms(); try{ __renderCore(); } finally{ veriRestoreForms(__snap); }
   if(keep&&top>0&&scroller&&document.getElementById('repSearchInput'))scroller.scrollTop=top;
+  if(state.tab==='rep'&&state.repView==='list')repRestoreScroll();
 }
 function __renderCore(){
   applyTheme();
@@ -10651,7 +10691,16 @@ function renderRepList(){
   const stores = Array.from(new Set(state.repeticiones.map(repStoreKey).filter(Boolean))).sort();
   const nPend = state.repeticiones.filter(r=>repStage(r)==='pending').length, nWork = state.repeticiones.filter(r=>repStage(r)==='progress').length, nSent = state.repeticiones.filter(r=>repStage(r)==='sent').length, nDone = state.repeticiones.filter(r=>repStage(r)==='approved').length;
   const listGrouped=repGroupMotives(list);
-  const groups = REP_CATEGORIES.concat(['']).map(cat=>({cat,items:listGrouped.filter(g=>repCatOf(g.r)===cat)})).filter(g=>g.items.length);
+  const byCat=new Map();
+  for(const g of listGrouped){const c=repCatOf(g.r);if(!byCat.has(c))byCat.set(c,[]);byCat.get(c).push(g);}
+  const groups=[];const compact=repCompactIphone(),k=repListPageKey();
+  if(compact&&k!==repCompactKey){repCompactKey=k;repCompactLimit=24;}
+  let remaining=compact?repCompactLimit:Infinity;
+  for(const cat of REP_CATEGORIES.concat([''])){
+    const items=(byCat.get(cat)||[]).slice(0,remaining);
+    if(items.length)groups.push({cat,items});remaining-=items.length;if(remaining<=0)break;
+  }
+  const more=compact&&listGrouped.length>repCompactLimit;
   const hasFilters = state.repFilterCode||state.repFilterStore||state.repFilterCategory||state.repSearch||xOn(state.repX);
   const nActive = [state.repFilterCode,state.repFilterStore,state.repFilterCategory].filter(Boolean).length+xCount(state.repX);
   return `
@@ -10680,7 +10729,7 @@ function renderRepList(){
       <div class="rep-filter-panel ${state.repFiltersOpen?'open':''}" id="repFilterPanel"><div class="rep-filter-inner"><div class="rep-filter-grid">
         ${xFiltersHTML('rep',state.repX,{orig:state.repFilterCode,store:state.repFilterStore,cat:state.repFilterCategory},state.repeticiones,__xi,xCaps('rep'))}
       </div></div></div>
-      <div id="repSearchResults" style="margin-top:8px;">${list.length ? groups.map(g=>`<div class="category-head"><span>${g.cat||t('uncategorized')}</span><span class="category-count">${g.items.length}</span></div>${g.items.map(renderRepGroup).join('')}`).join('') : `<div class="empty">${t('repositoryEmpty')}</div>`}</div>
+      <div id="repSearchResults" style="margin-top:8px;">${list.length ? groups.map(g=>`<div class="category-head"><span>${g.cat||t('uncategorized')}</span><span class="category-count">${g.items.length}</span></div>${g.items.map(renderRepGroup).join('')}`).join('') : `<div class="empty">${t('repositoryEmpty')}</div>`}${more?`<button type="button" class="btn secondary block" id="repLoadMore">Mostrar más · ${repCompactLimit} de ${listGrouped.length}</button>`:''}</div>
     </div>
   `;
 }
@@ -10693,7 +10742,7 @@ function renderRepItem(r, nested=false){
   const multiPhotos=(state.repetitionPhotos||[]).filter(f=>String(f.repeticionId)===String(r.id));
   const shownPhotos=r.archivado?multiPhotos.filter(f=>f.path&&!repPhotoExpired(f)):multiPhotos;
   const keepNote=(r.archivado&&shownPhotos.length)?(()=>{ const t=Math.min(...shownPhotos.map(f=>repPhotoExpireAt(f)||Infinity)); const h=Math.max(1,Math.ceil((t-Date.now())/3600000)); return `<div class="small-note" style="margin-top:8px">La foto se elimina automáticamente en ~${h} h (24 h después de aprobada); después solo queda el texto.</div>`; })():(r.archivado&&multiPhotos.length?`<div class="small-note" style="margin-top:8px">Fotos eliminadas · solo queda el texto.</div>`:'');
-  const liteHide=veriIsLite() && !(state.liteShown&&state.liteShown[String(r.id)]);
+  const liteHide=(veriIsLite()||repCompactIphone()) && !(state.liteShown&&state.liteShown[String(r.id)]);
   const multiPending=multiPhotos.filter(f=>f.estado!=='aprobada').length;
   const allMultiApproved=multiPhotos.length>0 && multiPhotos.every(f=>f.estado==='aprobada');
   const reviewLabel = allMultiApproved?'Todas las fotos aprobadas':multiPhotos.length?`${multiPhotos.length-multiPending}/${multiPhotos.length} fotos aprobadas`:review==='aprobada'?'Foto aprobada':review==='repetir'?'Debe tomar la foto nuevamente':'Foto pendiente de revisión';
@@ -10920,7 +10969,7 @@ const repListPhotoQ=new Set();
 let repListPhotoObserver=null,repListPhotoBusy=0;
 function repUploadHasPriority(){return Object.values(state.repUploads||{}).some(j=>j.status==='uploading'||j.status==='queued');}
 function repListPhotosPump(){
-  if(document.hidden||navigator.onLine===false||state.tab!=='rep'||state.repView!=='list'||repUploadHasPriority())return;
+  if(document.hidden||navigator.onLine===false||state.tab!=='rep'||state.repView!=='list'||state.repCapture||repUploadHasPriority())return;
   for(const img of repListPhotoQ){
     if(repListPhotoBusy>=2)break;
     repListPhotoQ.delete(img);
@@ -11868,9 +11917,25 @@ function bindRepSearchSummary(){
       const repFT=document.getElementById('repFiltersToggle'); if(repFT) repFT.onclick=()=>{ state.repFiltersOpen=!state.repFiltersOpen; repFT.classList.toggle('open',state.repFiltersOpen); repFT.setAttribute('aria-expanded',state.repFiltersOpen); const pn=document.getElementById('repFilterPanel'); if(pn) pn.classList.toggle('open',state.repFiltersOpen); };
       const repClear=document.getElementById('repClearFilters'); if(repClear) repClear.onclick=()=>{ state.repFilterCode='';state.repFilterDate='';state.repFilterStore=''; state.repFilterCategory='';state.repSearch='';xReset(state.repX);render(); };
 }
+let repMoreObserver=null;
 function bindRepListItemActions(root){
   if(!root)return;
   repObserveListPhotos(root);
+  const more=root.querySelector('#repLoadMore');
+  if(more){
+    const expand=()=>{
+      if(!more.isConnected||state.repCapture||state.tab!=='rep'||state.repView!=='list')return;
+      repCompactLimit+=24;repRefreshSearchInPlace(true);repSaveSearch();
+    };
+    more.onclick=expand;
+    if(typeof IntersectionObserver==='function'){
+      const obs=new IntersectionObserver(es=>{
+        if(!more.isConnected){obs.disconnect();return;}
+        if(es.some(e=>e.isIntersecting)&&!state.repCapture){obs.disconnect();expand();}
+      },{rootMargin:'160px'});
+      repMoreObserver?.disconnect();repMoreObserver=obs;obs.observe(more);
+    }
+  }else if(repMoreObserver){repMoreObserver.disconnect();repMoreObserver=null;}
   root.querySelectorAll('[data-rep-photo-open],[data-rep-photo-download]').forEach(b=>b.onclick=async()=>{
     if(b.disabled)return; b.disabled=true;const actor=state.session;
     const path=b.dataset.repPhotoOpen||b.dataset.repPhotoDownload;
@@ -12777,7 +12842,7 @@ async function repStart(id){
     if(!rows||!rows.length){ toast('Otra persona acaba de tomar este producto.'); await pollRepeticiones(true); return; }
     r.estado='done'; r.enProcesoPor=me; r.enProcesoDesde=new Date().toISOString();
     if(normalize(state.session||'')!==me||!window.veriR2Forward?.active(me))return false;
-    render(); openRepCapture(r); return true;
+    if(repCompactIphone()){repSaveSearch();openRepCapture(r);}else{render();openRepCapture(r);}return true;
   }catch(e){ console.error(e); toast('No se pudo iniciar. Revisa tu conexión e inténtalo de nuevo.'); }
 }
 async function repRelease(id, silent){
@@ -12837,7 +12902,7 @@ function openRepCapture(r){
   cam.onchange=async()=>{ const fs=Array.from(cam.files||[]); await repCapAddFiles(fs); cam.value=''; };
   pick.onchange=async()=>{ const fs=Array.from(pick.files||[]); await repCapAddFiles(fs); pick.value=''; };
   m.querySelector('#repCapPickBtn').onclick=()=>pick.click();
-  m.querySelector('#repCapTake').onclick=()=>cam.click();   // siempre la cámara nativa del dispositivo (foto original, máxima calidad)
+  m.querySelector('#repCapTake').onclick=()=>{if(repCompactIphone())repSaveSearch();cam.click();};   // siempre la cámara nativa del dispositivo (foto original, máxima calidad)
   { const save=m.querySelector('#repCapSaveCopy'); if(save) save.onclick=()=>{if(state.repCapture?.files.length) repSendDownload(); else toast('Todavía no hay fotos.');}; }
   m.querySelector('#repCapSend').onclick=repCapOpenSend;
   repCapRenderThumbs();
@@ -12848,7 +12913,7 @@ function openRepCapture(r){
     const its=(await Promise.all((rec.items||[]).map(repItemFromRec))).filter(Boolean); if(!its.length||state.repCapture!==cc) return;
     repSyncAutoMotives(cc,repCapRow()||r);
     cc.files=its.concat(cc.files); repCapRenderThumbs();
-    its.forEach(it=>veriMakeThumb(it.file).then(t=>{ if(!t) return; if(state.repCapture!==cc||!cc.files.includes(it)){ try{URL.revokeObjectURL(t);}catch(e){} return; } it.thumb=t; repCapRenderThumbs(); }));
+    its.forEach(it=>repQueueCaptureThumb(cc,it));
     toast(`Se recuperaron ${its.length} foto${its.length===1?'':'s'} que habías tomado`);
   }).catch(()=>{});
 }
@@ -12979,16 +13044,23 @@ async function repCapAddFiles(files){
     c.files.push(it);
     repDraftSave(c);
     repCapRenderThumbs();
-    veriMakeThumb(f).then(t=>{
-      if(!t) return;
-      if(state.repCapture!==c || !c.files.includes(it)){ try{URL.revokeObjectURL(t);}catch(e){} return; }
-      it.thumb=t; repCapRenderThumbs();
-    });
+    repQueueCaptureThumb(c,it);
   }
+}
+function repQueueCaptureThumb(c,it){
+  const make=async()=>{
+    if(state.repCapture!==c||!c.files.includes(it))return;
+    const t=await veriMakeThumb(it.file);
+    if(!t)return;
+    if(state.repCapture!==c||!c.files.includes(it)){try{URL.revokeObjectURL(t);}catch(_){}return;}
+    it.thumb=t;repCapRenderThumbs();
+  };
+  if(repCompactIphone())c.thumbQueue=(c.thumbQueue||Promise.resolve()).then(make).catch(()=>{});
+  else make().catch(()=>{});
 }
 function repCapRenderThumbs(){
   const c=state.repCapture, box=document.getElementById('repCapThumbs'); if(!c||!box) return;
-  box.innerHTML=c.files.map((f,i)=>`<div class="rep-cap-thumb"><button type="button" class="rep-cap-img" data-cap-view="${i}" aria-label="Ver foto ${i+1}"><img src="${f.thumb||f.url}" alt="Foto ${i+1}" decoding="async" onerror="this.style.display='none';this.closest('.rep-cap-thumb').classList.add('nopv')"></button>${c.busy?'':`<button type="button" class="rep-cap-del" data-cap-del="${i}" aria-label="Quitar foto ${i+1}">✕</button>`}</div>`).join('') || '<p class="small-note" style="opacity:.7;text-align:center;margin:14px 0">Aún no hay fotos.</p>';
+  box.innerHTML=c.files.map((f,i)=>`<div class="rep-cap-thumb"><button type="button" class="rep-cap-img" data-cap-view="${i}" aria-label="Ver foto ${i+1}">${f.thumb||!repCompactIphone()?`<img src="${f.thumb||f.url}" alt="Foto ${i+1}" decoding="async" onerror="this.style.display='none';this.closest('.rep-cap-thumb').classList.add('nopv')">`:`<span>Foto ${i+1}</span>`}</button>${c.busy?'':`<button type="button" class="rep-cap-del" data-cap-del="${i}" aria-label="Quitar foto ${i+1}">✕</button>`}</div>`).join('') || '<p class="small-note" style="opacity:.7;text-align:center;margin:14px 0">Aún no hay fotos.</p>';
   box.querySelectorAll('[data-cap-view]').forEach(b=>b.onclick=()=>{ const f=c.files[Number(b.dataset.capView)]; if(!f) return; openVeriPhotoPreview(f.url,'Foto '+(Number(b.dataset.capView)+1),c.files.map((q,j)=>({src:q.url,title:'Foto '+(j+1)})),Number(b.dataset.capView)); const v=document.getElementById('veriPhotoModal'); if(v) v.style.zIndex=100002; });
   box.querySelectorAll('[data-cap-del]').forEach(b=>b.onclick=()=>{ const i=Number(b.dataset.capDel); const f=c.files[i]; if(!f) return; repCapFree(f); c.files.splice(i,1); repDraftSave(c); repCapRenderThumbs(); });
   const n=c.files.length, cnt=document.getElementById('repCapCount'), send=document.getElementById('repCapSend');
