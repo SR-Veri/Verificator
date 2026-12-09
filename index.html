@@ -8820,7 +8820,47 @@ function repSaveSearch(){
     else sessionStorage.removeItem(REP_SEARCH_MEMORY);
   }catch(_){}
 }
+// Android Chrome can lose its native fling when the list is replaced mid-gesture.
+const repAndroidMobile=/Android/i.test(navigator.userAgent);
+const repAndroidRendered=new WeakMap();
+let repAndroidTouch=false,repAndroidLastMotion=-Infinity,repAndroidTimer=0,repAndroidQueued=null;
+function repAndroidList(){
+  return repAndroidMobile&&state.session&&state.tab==='rep'&&state.repView==='list';
+}
+function repAndroidMotion(){
+  repAndroidLastMotion=performance.now();
+}
+function repAndroidFlush(){
+  clearTimeout(repAndroidTimer);repAndroidTimer=0;
+  if(!repAndroidQueued||repAndroidTouch)return;
+  const wait=185-(performance.now()-repAndroidLastMotion);
+  if(wait>0){repAndroidTimer=setTimeout(repAndroidFlush,Math.ceil(wait));return;}
+  const {root,owner}=repAndroidQueued;repAndroidQueued=null;
+  if(repAndroidList()&&state.session===owner&&root.isConnected&&!state.repCapture)repRefreshSearchInPlace(true);
+}
+function repAndroidDefer(root){
+  if(!repAndroidList()||!root||(!repAndroidTouch&&performance.now()-repAndroidLastMotion>=185))return false;
+  repAndroidQueued={root,owner:state.session};
+  repAndroidFlush();
+  return true;
+}
+if(repAndroidMobile){
+  window.addEventListener('touchstart',e=>{
+    if(!repAndroidList()||!e.target.closest?.('#app'))return;
+    repAndroidTouch=true;repAndroidMotion();
+  },{passive:true,capture:true});
+  const finish=e=>{
+    if(!repAndroidTouch||e.touches?.length)return;
+    repAndroidTouch=false;repAndroidMotion();repAndroidFlush();
+  };
+  window.addEventListener('touchend',finish,{passive:true,capture:true});
+  window.addEventListener('touchcancel',finish,{passive:true,capture:true});
+  window.addEventListener('scroll',()=>{if(repAndroidList()){repAndroidMotion();if(repAndroidQueued)repAndroidFlush();}},{passive:true});
+  window.addEventListener('pagehide',()=>{repAndroidTouch=false;repAndroidQueued=null;clearTimeout(repAndroidTimer);});
+}
 function repRenderBackground(){
+  if(repAndroidList()&&state.repCapture)return;
+  if(repAndroidDefer(document.getElementById('repSearchResults')))return;
   if(repCompactIphone()&&state.repCapture&&state.tab==='rep'&&state.repView==='list')return;
   const input=document.getElementById('repSearchInput');
   if(state.session&&state.tab==='rep'&&state.repView==='list'&&toolVisible('rep')&&input&&
@@ -11999,7 +12039,7 @@ function bindRepSearchInput(input){
     state.repSearch=input.value;
     repSaveSearch();
     clearTimeout(timer);
-    if(!composing)timer=setTimeout(()=>{if(input.isConnected&&state.tab==='rep'&&state.repView==='list')repRefreshSearchInPlace();},140);
+    if(!composing)timer=setTimeout(()=>{if(input.isConnected&&state.tab==='rep'&&state.repView==='list'&&!repAndroidDefer(document.getElementById('repSearchResults')))repRefreshSearchInPlace();},140);
   };
   input.oncompositionstart=()=>{composing=true;clearTimeout(timer);};
   input.oncompositionend=()=>{composing=false;update();};
@@ -12014,7 +12054,10 @@ function repRefreshSearchInPlace(keepScroll=false){
   const nextResult=staged.content.querySelector('#repSearchResults'), nextSummary=staged.content.querySelector('#repSearchSummary'), nextStatus=staged.content.querySelector('#repStatusFilter');
   if(!nextResult||!nextSummary||!nextStatus)return false;
   if(summary.innerHTML!==nextSummary.innerHTML){summary.replaceChildren(...nextSummary.childNodes);bindRepSearchSummary();}
-  if(results.innerHTML!==nextResult.innerHTML){
+  const nextMarkup=nextResult.innerHTML;
+  // Compare against the last rendered markup, not lazy-load mutations in live cards.
+  if((repAndroidMobile?(repAndroidRendered.get(results)??results.innerHTML):results.innerHTML)!==nextMarkup){
+    if(repAndroidMobile)repAndroidRendered.set(results,nextMarkup);
     const rootScroll=document.scrollingElement, top=rootScroll?.scrollTop||0;
     results.replaceChildren(...nextResult.childNodes);
     bindRepListItemActions(results);
@@ -12154,7 +12197,9 @@ function bindTabEvents(){
           toast(found?`✓ Repetición: ${found.nombreProducto||found.codigoProducto}`:'Ese producto no tiene repetición registrada.');
         });
       };
-      bindRepListItemActions(document.getElementById('repSearchResults'));
+      const repResults=document.getElementById('repSearchResults');
+      if(repAndroidMobile&&repResults)repAndroidRendered.set(repResults,repResults.innerHTML);
+      bindRepListItemActions(repResults);
     } else if(state.repView==='naming'){
       ensureBothBasesLoaded();
       document.querySelectorAll('[data-namingsubmode]').forEach(b=> b.onclick = ()=>{ stopCamera(); state.namingSubMode = b.dataset.namingsubmode; render(); });
