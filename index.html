@@ -8737,7 +8737,12 @@ function veriRestoreForms(snap){
   });
   if(needSug){ try{ updateNamingSuggestion(); }catch(e){} }
 }
-function render(){ const __snap=veriSnapForms(); try{ __renderCore(); } finally{ veriRestoreForms(__snap); } }
+function render(){
+  const active=document.activeElement;
+  if(state.session&&state.tab==='rep'&&state.repView==='list'&&active?.id==='repSearchInput'&&
+     toolVisible('rep')&&active.value===(state.repSearch||'')&&repRefreshSearchInPlace()) return;
+  const __snap=veriSnapForms(); try{ __renderCore(); } finally{ veriRestoreForms(__snap); }
+}
 function __renderCore(){
   applyTheme();
   const app = document.getElementById('app');
@@ -10458,7 +10463,7 @@ function renderRepList(){
     <div class="card glass">
       ${hasAdminAccess()?`<div class="row wrap" style="gap:8px;margin-bottom:12px"><button class="btn" type="button" id="repQuickAdd">＋ Agregar nueva repetición</button>${isAdmin()?`<button class="btn secondary" type="button" id="repClearAll" style="color:#ff453a">🗑 Vaciar todas</button>`:''}${state.repFilterStatus==='pending'&&list.length?`<button class="btn secondary" type="button" id="repDelPending" style="color:#ff453a">🗑 Eliminar pendientes (${list.length})</button>`:''}<button class="btn secondary" type="button" id="repExportBtn">⬇ Descargar Excel</button><label class="btn secondary" for="repQuickImport">Importar repeticiones Excel</label><input type="file" id="repQuickImport" accept=".xlsx,.xls,.csv" style="display:none"></div>`:''}
       <div class="row" style="margin-bottom:10px;gap:8px;">
-        <input type="search" id="repSearchInput" placeholder="Buscar producto, código o código de barras" value="${escapeHtml(state.repSearch||'')}" style="flex:1;min-width:0;" autocomplete="off">
+        <input type="search" id="repSearchInput" enterkeyhint="search" autocapitalize="none" spellcheck="false" placeholder="Buscar producto, código o código de barras" value="${escapeHtml(state.repSearch||'')}" style="flex:1;min-width:0;" autocomplete="off">
         <button class="btn secondary sm" type="button" id="repScanBtn" aria-label="Escanear producto">${ICONS.camera||'📷'} Escanear</button>
       </div>
       <div id="repScanWrap"></div>
@@ -10472,7 +10477,7 @@ function renderRepList(){
           <option value="all" ${state.repFilterStatus==='all'?'selected':''}>${t('repAll')} (${state.repeticiones.length})</option>
         </select>
       </div>
-      <div class="row" style="margin-bottom:8px;gap:8px;align-items:center;">
+      <div id="repSearchSummary" class="row" style="margin-bottom:8px;gap:8px;align-items:center;">
         <button class="btn secondary sm rep-filter-toggle ${state.repFiltersOpen?'open':''}" type="button" id="repFiltersToggle" aria-expanded="${state.repFiltersOpen?'true':'false'}">${ICONS.sort||''} Filtros${nActive?` <span class="rep-filter-badge">${nActive}</span>`:''} <span class="rep-filter-caret">▾</span></button>
         ${hasFilters?`<button class="btn ghost sm" type="button" id="repClearFilters">✕ Limpiar</button>`:''}
         <span class="small-note">${listGrouped.length} producto${listGrouped.length===1?'':'s'}</span>
@@ -10480,7 +10485,7 @@ function renderRepList(){
       <div class="rep-filter-panel ${state.repFiltersOpen?'open':''}" id="repFilterPanel"><div class="rep-filter-inner"><div class="rep-filter-grid">
         ${xFiltersHTML('rep',state.repX,{orig:state.repFilterCode,store:state.repFilterStore,cat:state.repFilterCategory},state.repeticiones,__xi,xCaps('rep'))}
       </div></div></div>
-      <div style="margin-top:8px;">${list.length ? groups.map(g=>`<div class="category-head"><span>${g.cat||t('uncategorized')}</span><span class="category-count">${g.items.length}</span></div>${g.items.map(renderRepGroup).join('')}`).join('') : `<div class="empty">${t('repositoryEmpty')}</div>`}</div>
+      <div id="repSearchResults" style="margin-top:8px;">${list.length ? groups.map(g=>`<div class="category-head"><span>${g.cat||t('uncategorized')}</span><span class="category-count">${g.items.length}</span></div>${g.items.map(renderRepGroup).join('')}`).join('') : `<div class="empty">${t('repositoryEmpty')}</div>`}</div>
     </div>
   `;
 }
@@ -11642,6 +11647,82 @@ function runVerify(code){
 }
 
 /* ===================== Events ===================== */
+function bindRepSearchSummary(){
+      const repFT=document.getElementById('repFiltersToggle'); if(repFT) repFT.onclick=()=>{ state.repFiltersOpen=!state.repFiltersOpen; repFT.classList.toggle('open',state.repFiltersOpen); repFT.setAttribute('aria-expanded',state.repFiltersOpen); const pn=document.getElementById('repFilterPanel'); if(pn) pn.classList.toggle('open',state.repFiltersOpen); };
+      const repClear=document.getElementById('repClearFilters'); if(repClear) repClear.onclick=()=>{ state.repFilterCode='';state.repFilterDate='';state.repFilterStore=''; state.repFilterCategory='';state.repSearch='';xReset(state.repX);render(); };
+}
+function bindRepListItemActions(root){
+  if(!root)return;
+      root.querySelectorAll('[data-photo-preview]').forEach(el=>el.onclick=()=>openVeriPhotoPreview(decodeURIComponent(el.dataset.photoPreview||''),el.dataset.photoTitle||'Revisión de fotografía'));
+      root.querySelectorAll('[data-rep-start]').forEach(b=> b.onclick = ()=> repStartFromCard(b.dataset.repStart));
+      root.querySelectorAll('[data-rep-release]').forEach(b=> b.onclick = ()=> repRelease(b.dataset.repRelease));
+      root.querySelectorAll('[data-advance]').forEach(b=> b.onclick = async ()=>{
+        const r = state.repeticiones.find(x=>x.id===b.dataset.advance);
+        if(!r) return;
+        const next = r.estado==='pending' ? 'done' : r.estado==='done' ? 'sent' : 'pending';
+        const ask = next==='sent'
+          ? '¿Confirmas que las fotos de este producto ya se enviaron por otro medio?\n\nPasará a "Enviado" sin fotos en la app.'
+          : '¿Pasar este producto a "En progreso"?';
+        if(!confirm(ask)) return;
+        if(next==='done'&&!await repPhotoSendReady(true,()=>r.estado==='pending','start'))return;
+        try{ await sb(`repeticiones?id=eq.${r.id}`, {method:'PATCH', body:JSON.stringify({estado:next}), headers:{'Prefer':'return=minimal'}}); r.estado=next; render(); }
+        catch(err){ toast(t('errorImport')); }
+      });
+      root.querySelectorAll('[data-archive]').forEach(b=> b.onclick = async ()=>{
+        const r = state.repeticiones.find(x=>String(x.id)===String(b.dataset.archive)); if(!r) return;
+        const next = !r.archivado;
+        if(!confirm(next?'¿Archivar esta repetición? Saldrá de la lista activa y quedará en Archivadas.':'¿Desarchivar esta repetición?')) return;
+        r.archivado=next; (state.repArchiveLocks||(state.repArchiveLocks={}))[String(r.id)]={v:next,t:Date.now()}; render();   // se refleja al instante
+        try{
+          const rows=await sb(`repeticiones?id=eq.${encodeURIComponent(r.id)}`, {method:'PATCH', body:JSON.stringify({archivado:next}), headers:{'Prefer':'return=representation'}});
+          if(!rows||!rows.length) throw new Error('Supabase no actualizó la fila');
+        }catch(err){ console.error(err); r.archivado=!next; delete state.repArchiveLocks[String(r.id)]; render(); toast('No se pudo archivar. Intenta de nuevo.'); }
+      });
+      root.querySelectorAll('[data-del]').forEach(b=> b.onclick = async ()=>{
+        if(!confirm(t('confirmDeleteRep'))) return;
+        try{ await sb(`repeticiones?id=eq.${b.dataset.del}`, {method:'DELETE'}); state.repeticiones = state.repeticiones.filter(x=>x.id!==b.dataset.del); render(); }
+        catch(err){ toast(t('errorImport')); }
+      });
+      root.querySelectorAll('[data-approve-photo]').forEach(b=>b.onclick=async()=>{
+        if(!hasAdminAccess()) return;
+        try{await patchPhotoReview(b.dataset.approvePhoto,{revision_estado:'aprobada',revision_motivo:'',revision_por:normalize(state.session||''),revision_fecha:new Date().toISOString()}); toast('Fotografía aprobada'); render();}catch(e){toast('No se pudo aprobar. Revisa las columnas de Supabase.');}
+      });
+      root.querySelectorAll('[data-request-retake]').forEach(b=>b.onclick=async()=>{
+        if(!hasAdminAccess()) return; const motivo=prompt('Indica el motivo por el que debe tomarse nuevamente la fotografía:'); if(!motivo||!motivo.trim()){toast('Debes indicar el motivo.');return;}
+        try{await patchPhotoReview(b.dataset.requestRetake,{revision_estado:'repetir',revision_motivo:motivo.trim(),revision_por:normalize(state.session||''),revision_fecha:new Date().toISOString()}); toast('Solicitud enviada al fotógrafo en Veri'); render();}catch(e){toast('No se pudo enviar la solicitud. Revisa las columnas de Supabase.');}
+      });
+      root.querySelectorAll('[data-retake-photo]').forEach(inp=>inp.onchange=async()=>{const file=inp.files?.[0];if(!file)return;const photo=state.repetitionPhotos.find(x=>String(x.id)===String(inp.dataset.retakePhoto));if(!photo)return;const rep=state.repeticiones.find(x=>String(x.id)===String(photo.repeticionId));if(!rep||normalize(rep.fotografo||'')!==normalize(state.session||''))return;if(!await repPhotoSendReady())return;try{const newPath=await uploadVeriPhoto(file,rep.id);const now=new Date().toISOString();await patchRepPhoto(photo.id,{foto_path:newPath,ruta_archivo:newPath,nombre_archivo:file.name,estado:'pendiente',estado_revision:'pendiente',subida_en:now,fecha_subida:now,revisada_en:null,fecha_revision:null,revisada_por:null,revisado_por:null,aprobada_en:null,eliminar_despues_de:null});photo.path=newPath;photo.nombreArchivo=file.name;photo.estado='pendiente';photo.motivo='';photo.subidaEn=now;await refreshRepPhotos();await sb(`repeticiones?id=eq.${encodeURIComponent(rep.id)}`,{method:'PATCH',body:JSON.stringify({estado:'sent',archivado:false,foto_path:newPath,foto_subida_en:now,revision_estado:'pendiente',revision_motivo:''}),headers:{'Prefer':'return=minimal'}});rep.estado='sent';rep.archivado=false;rep.fotoPath=newPath;rep.revisionEstado='pendiente';toast('Foto reemplazada y enviada nuevamente a revisión');render();}catch(e){console.error(e);toast('No se pudo reemplazar la foto.');}});
+      root.querySelectorAll('[data-retake]').forEach(inp=>inp.onchange=async()=>{
+        const file=inp.files&&inp.files[0]; if(!file)return; const row=state.repeticiones.find(x=>String(x.id)===String(inp.dataset.retake)); if(!row||normalize(row.fotografo||'')!==normalize(state.session||''))return;
+        if(!await repPhotoSendReady())return;
+        try{const path=await uploadVeriPhoto(file,row.id); await insertRepPhoto(row.id,path,file.name); await patchPhotoReview(row.id,{foto_path:path,foto_subida_en:new Date().toISOString(),revision_estado:'pendiente',revision_motivo:'',revision_por:'',revision_fecha:null,estado:'sent',archivado:false}); await refreshRepPhotos(); toast('Nueva fotografía enviada para revisión'); render();}catch(e){console.error(e);toast('No se pudo subir la foto a R2. Conserva el archivo y vuelve a intentar.');}
+      });
+}
+function bindRepSearchInput(input){
+  let timer, composing=false;
+  const update=()=>{
+    if(!input.isConnected||state.tab!=='rep'||state.repView!=='list')return;
+    state.repSearch=input.value;
+    clearTimeout(timer);
+    if(!composing)timer=setTimeout(()=>{if(input.isConnected&&state.tab==='rep'&&state.repView==='list')repRefreshSearchInPlace();},140);
+  };
+  input.oncompositionstart=()=>{composing=true;clearTimeout(timer);};
+  input.oncompositionend=()=>{composing=false;update();};
+  input.oninput=update;
+}
+function repRefreshSearchInPlace(){
+  const results=document.getElementById('repSearchResults'), summary=document.getElementById('repSearchSummary'), status=document.getElementById('repStatusFilter');
+  if(!results||!summary||!status)return false;
+  // The search field itself never leaves the live DOM. iOS can keep its current keyboard layout.
+  const staged=document.createElement('template');
+  staged.innerHTML=renderRepList();
+  const nextResult=staged.content.querySelector('#repSearchResults'), nextSummary=staged.content.querySelector('#repSearchSummary'), nextStatus=staged.content.querySelector('#repStatusFilter');
+  if(!nextResult||!nextSummary||!nextStatus)return false;
+  if(summary.innerHTML!==nextSummary.innerHTML){summary.replaceChildren(...nextSummary.childNodes);bindRepSearchSummary();}
+  if(results.innerHTML!==nextResult.innerHTML){results.replaceChildren(...nextResult.childNodes);bindRepListItemActions(results);}
+  if(status.innerHTML!==nextStatus.innerHTML){status.replaceChildren(...nextStatus.childNodes);status.value=state.repFilterStatus;}
+  return true;
+}
 function bindTabEvents(){
   document.querySelectorAll('[data-goto]').forEach(c=> c.onclick = ()=>{ state.tab=c.dataset.goto; if(c.dataset.gotoView) state.repView=c.dataset.gotoView; render(); });
   const homeSearch=document.getElementById('homeSearchInput');
@@ -11750,7 +11831,6 @@ function bindTabEvents(){
       const repSaveBtnInReps=document.getElementById('repSaveBtn');if(repSaveBtnInReps)repSaveBtnInReps.onclick=saveRepetition;
       const quickImport=document.getElementById('repQuickImport');if(quickImport)quickImport.onchange=async()=>{const file=quickImport.files?.[0];if(!file)return;if(!hasAdminAccess())return;importExcelRepeticiones(file,'');};
       const repImportInForm=document.getElementById('importRepSettings');if(repImportInForm)repImportInForm.onchange=e=>{const file=e.target.files?.[0];if(file&&hasAdminAccess())importExcelRepeticiones(file,document.getElementById('repFilterCodeSettings')?.value||'');};
-      document.querySelectorAll('[data-photo-preview]').forEach(el=>el.onclick=()=>openVeriPhotoPreview(decodeURIComponent(el.dataset.photoPreview||''),el.dataset.photoTitle||'Revisión de fotografía'));
       const aiCatButton=document.getElementById('repGroqClassify');
       if(aiCatButton){aiCatButton.disabled=repGroqBusy;aiCatButton.onclick=async()=>{
         if(!confirm('Groq recibirá solo los nombres de hasta 8 productos para ordenarlos. Usa la cuenta Groq que ya está configurada. ¿Continuar?'))return;
@@ -11759,10 +11839,9 @@ function bindTabEvents(){
         finally{render();}
       };}
       document.getElementById('repStatusFilter').onchange = (e)=>{ state.repFilterStatus = e.target.value; render(); };
-      const repFT=document.getElementById('repFiltersToggle'); if(repFT) repFT.onclick=()=>{ state.repFiltersOpen=!state.repFiltersOpen; repFT.classList.toggle('open',state.repFiltersOpen); repFT.setAttribute('aria-expanded',state.repFiltersOpen); const pn=document.getElementById('repFilterPanel'); if(pn) pn.classList.toggle('open',state.repFiltersOpen); };
-      const repClear=document.getElementById('repClearFilters'); if(repClear) repClear.onclick=()=>{ state.repFilterCode='';state.repFilterDate='';state.repFilterStore=''; state.repFilterCategory='';state.repSearch='';xReset(state.repX);render(); };
+      bindRepSearchSummary();
       const repSI=document.getElementById('repSearchInput');
-      if(repSI){ let tmr=null; repSI.oninput=()=>{ clearTimeout(tmr); tmr=setTimeout(()=>{ state.repSearch=repSI.value; render(); const n=document.getElementById('repSearchInput'); if(n){ n.focus(); const l=n.value.length; try{n.setSelectionRange(l,l);}catch(e){} } },300); }; }
+      if(repSI) bindRepSearchInput(repSI);
       const repScanBtn=document.getElementById('repScanBtn');
       if(repScanBtn) repScanBtn.onclick=()=>{
         if(state.cameraStream){ stopCamera(); return; }
@@ -11775,49 +11854,7 @@ function bindTabEvents(){
           toast(found?`✓ Repetición: ${found.nombreProducto||found.codigoProducto}`:'Ese producto no tiene repetición registrada.');
         });
       };
-      document.querySelectorAll('[data-rep-start]').forEach(b=> b.onclick = ()=> repStartFromCard(b.dataset.repStart));
-      document.querySelectorAll('[data-rep-release]').forEach(b=> b.onclick = ()=> repRelease(b.dataset.repRelease));
-      document.querySelectorAll('[data-advance]').forEach(b=> b.onclick = async ()=>{
-        const r = state.repeticiones.find(x=>x.id===b.dataset.advance);
-        if(!r) return;
-        const next = r.estado==='pending' ? 'done' : r.estado==='done' ? 'sent' : 'pending';
-        const ask = next==='sent'
-          ? '¿Confirmas que las fotos de este producto ya se enviaron por otro medio?\n\nPasará a "Enviado" sin fotos en la app.'
-          : '¿Pasar este producto a "En progreso"?';
-        if(!confirm(ask)) return;
-        if(next==='done'&&!await repPhotoSendReady(true,()=>r.estado==='pending','start'))return;
-        try{ await sb(`repeticiones?id=eq.${r.id}`, {method:'PATCH', body:JSON.stringify({estado:next}), headers:{'Prefer':'return=minimal'}}); r.estado=next; render(); }
-        catch(err){ toast(t('errorImport')); }
-      });
-      document.querySelectorAll('[data-archive]').forEach(b=> b.onclick = async ()=>{
-        const r = state.repeticiones.find(x=>String(x.id)===String(b.dataset.archive)); if(!r) return;
-        const next = !r.archivado;
-        if(!confirm(next?'¿Archivar esta repetición? Saldrá de la lista activa y quedará en Archivadas.':'¿Desarchivar esta repetición?')) return;
-        r.archivado=next; (state.repArchiveLocks||(state.repArchiveLocks={}))[String(r.id)]={v:next,t:Date.now()}; render();   // se refleja al instante
-        try{
-          const rows=await sb(`repeticiones?id=eq.${encodeURIComponent(r.id)}`, {method:'PATCH', body:JSON.stringify({archivado:next}), headers:{'Prefer':'return=representation'}});
-          if(!rows||!rows.length) throw new Error('Supabase no actualizó la fila');
-        }catch(err){ console.error(err); r.archivado=!next; delete state.repArchiveLocks[String(r.id)]; render(); toast('No se pudo archivar. Intenta de nuevo.'); }
-      });
-      document.querySelectorAll('[data-del]').forEach(b=> b.onclick = async ()=>{
-        if(!confirm(t('confirmDeleteRep'))) return;
-        try{ await sb(`repeticiones?id=eq.${b.dataset.del}`, {method:'DELETE'}); state.repeticiones = state.repeticiones.filter(x=>x.id!==b.dataset.del); render(); }
-        catch(err){ toast(t('errorImport')); }
-      });
-      document.querySelectorAll('[data-approve-photo]').forEach(b=>b.onclick=async()=>{
-        if(!hasAdminAccess()) return;
-        try{await patchPhotoReview(b.dataset.approvePhoto,{revision_estado:'aprobada',revision_motivo:'',revision_por:normalize(state.session||''),revision_fecha:new Date().toISOString()}); toast('Fotografía aprobada'); render();}catch(e){toast('No se pudo aprobar. Revisa las columnas de Supabase.');}
-      });
-      document.querySelectorAll('[data-request-retake]').forEach(b=>b.onclick=async()=>{
-        if(!hasAdminAccess()) return; const motivo=prompt('Indica el motivo por el que debe tomarse nuevamente la fotografía:'); if(!motivo||!motivo.trim()){toast('Debes indicar el motivo.');return;}
-        try{await patchPhotoReview(b.dataset.requestRetake,{revision_estado:'repetir',revision_motivo:motivo.trim(),revision_por:normalize(state.session||''),revision_fecha:new Date().toISOString()}); toast('Solicitud enviada al fotógrafo en Veri'); render();}catch(e){toast('No se pudo enviar la solicitud. Revisa las columnas de Supabase.');}
-      });
-      document.querySelectorAll('[data-retake-photo]').forEach(inp=>inp.onchange=async()=>{const file=inp.files?.[0];if(!file)return;const photo=state.repetitionPhotos.find(x=>String(x.id)===String(inp.dataset.retakePhoto));if(!photo)return;const rep=state.repeticiones.find(x=>String(x.id)===String(photo.repeticionId));if(!rep||normalize(rep.fotografo||'')!==normalize(state.session||''))return;if(!await repPhotoSendReady())return;try{const newPath=await uploadVeriPhoto(file,rep.id);const now=new Date().toISOString();await patchRepPhoto(photo.id,{foto_path:newPath,ruta_archivo:newPath,nombre_archivo:file.name,estado:'pendiente',estado_revision:'pendiente',subida_en:now,fecha_subida:now,revisada_en:null,fecha_revision:null,revisada_por:null,revisado_por:null,aprobada_en:null,eliminar_despues_de:null});photo.path=newPath;photo.nombreArchivo=file.name;photo.estado='pendiente';photo.motivo='';photo.subidaEn=now;await refreshRepPhotos();await sb(`repeticiones?id=eq.${encodeURIComponent(rep.id)}`,{method:'PATCH',body:JSON.stringify({estado:'sent',archivado:false,foto_path:newPath,foto_subida_en:now,revision_estado:'pendiente',revision_motivo:''}),headers:{'Prefer':'return=minimal'}});rep.estado='sent';rep.archivado=false;rep.fotoPath=newPath;rep.revisionEstado='pendiente';toast('Foto reemplazada y enviada nuevamente a revisión');render();}catch(e){console.error(e);toast('No se pudo reemplazar la foto.');}});
-      document.querySelectorAll('[data-retake]').forEach(inp=>inp.onchange=async()=>{
-        const file=inp.files&&inp.files[0]; if(!file)return; const row=state.repeticiones.find(x=>String(x.id)===String(inp.dataset.retake)); if(!row||normalize(row.fotografo||'')!==normalize(state.session||''))return;
-        if(!await repPhotoSendReady())return;
-        try{const path=await uploadVeriPhoto(file,row.id); await insertRepPhoto(row.id,path,file.name); await patchPhotoReview(row.id,{foto_path:path,foto_subida_en:new Date().toISOString(),revision_estado:'pendiente',revision_motivo:'',revision_por:'',revision_fecha:null,estado:'sent',archivado:false}); await refreshRepPhotos(); toast('Nueva fotografía enviada para revisión'); render();}catch(e){console.error(e);toast('No se pudo subir la foto a R2. Conserva el archivo y vuelve a intentar.');}
-      });
+      bindRepListItemActions(document.getElementById('repSearchResults'));
     } else if(state.repView==='naming'){
       ensureBothBasesLoaded();
       document.querySelectorAll('[data-namingsubmode]').forEach(b=> b.onclick = ()=>{ stopCamera(); state.namingSubMode = b.dataset.namingsubmode; render(); });
