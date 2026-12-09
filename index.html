@@ -8738,6 +8738,7 @@ function veriRestoreForms(snap){
   if(needSug){ try{ updateNamingSuggestion(); }catch(e){} }
 }
 function render(){
+  if(state.session&&state.tab==='home'&&document.querySelector('.veri-bento.hc-moving:not(.hc-drag-layer)'))return;
   const active=document.activeElement;
   if(state.session&&state.tab==='rep'&&state.repView==='list'&&active?.id==='repSearchInput'&&
      toolVisible('rep')&&active.value===(state.repSearch||'')&&repRefreshSearchInPlace()) return;
@@ -8804,7 +8805,7 @@ function initHomeWidgetControls(){
   const saveSizes=()=>{ try{ localStorage.setItem('veri_home_widget_sizes',JSON.stringify(sizes)); }catch(e){} };
   const buzz=()=>{ try{ navigator.vibrate&&navigator.vibrate(12); }catch(e){} };
   const nameOf=(id)=>LABEL[id]||id;
-  let editing=false, press=null, drag=null, lpTimer=null, tapId=null, tapT=0;
+  let editing=false, press=null, drag=null, lpTimer=null, tapId=null, tapT=0, ignoreClickUntil=0;
   const cardOf=(t)=>(t&&t.closest)?t.closest('.home-card[data-card-id]'):null;
   const drawPanel=()=>{
     if(!panel) return;
@@ -8814,43 +8815,94 @@ function initHomeWidgetControls(){
     const d=panel.querySelector('#hcDone'); if(d) d.onclick=()=>setEditing(false);
   };
   const setEditing=(on)=>{
-    if(editing===on) return; editing=on; grid.classList.toggle('editing',on);
+    if(editing===on) return; if(!on&&press) endPress(true); editing=on; grid.classList.toggle('editing',on);
     cards.forEach(c=>{ const m=c.querySelector('.hc-minus'); if(on&&!m){ const x=document.createElement('button'); x.type='button'; x.className='hc-minus'; x.setAttribute('aria-label','Quitar de la pantalla de inicio'); x.textContent='−'; c.appendChild(x); } if(!on&&m) m.remove(); });
     if(panel){ panel.hidden=!on; if(on) drawPanel(); }
     if(btn){ btn.classList.toggle('selected',on); if(btn.parentElement) btn.parentElement.classList.toggle('editing',on); }
     if(on) buzz();
   };
   const toggleSize=(id)=>{ const big=sizes[id]!=='large'; sizes[id]=big?'large':'compact'; saveSizes(); sizeApply(id,sizes[id]); buzz(); toast(nameOf(id)+': tarjeta '+(big?'grande':'pequeña')); };
-  const startDrag=(e)=>{
-    const c=press.c, r=c.getBoundingClientRect();
-    drag={c,gx:press.x-r.left,gy:press.y-r.top}; c.classList.add('dragging'); buzz();
-    try{ c.setPointerCapture(press.pid); }catch(x){}
+  const animations=new Map();
+  const stopAnimations=()=>{for(const a of animations.values())a.cancel();animations.clear();};
+  const readSlots=()=>cards.filter(c=>!c.hidden&&c!==drag?.c).map(c=>{const r=c.getBoundingClientRect();return {c,x:r.left+window.scrollX,y:r.top+window.scrollY,w:r.width,h:r.height};});
+  const updateDrag=(time,finishing=false)=>{
+    if(!drag)return;
+    if(!grid.isConnected){endPress(true);return;}
+    const d=drag, y=d.y, max=window.innerHeight, edge=75;
+    const dt=d.lastFrame?Math.min(32,time-d.lastFrame):16;d.lastFrame=time;
+    const velocity=y<edge?-Math.min(17,(edge-y)*.23):y>max-edge?Math.min(17,(y-max+edge)*.23):0;
+    if(!finishing&&press?.moved&&velocity)window.scrollBy(0,velocity*dt/16);
+    if(d.lastX!==d.x||d.lastY!==d.y||d.scrollY!==window.scrollY||d.scrollX!==window.scrollX){
+      d.lastX=d.x;d.lastY=d.y;d.scrollY=window.scrollY;d.scrollX=window.scrollX;
+      d.layer.style.transform=`translate3d(${d.x-d.gx}px,${d.y-d.gy}px,0)`;
+      const px=d.x+d.scrollX, py=d.y+d.scrollY;
+      const hit=d.slots.find(o=>px>o.x+o.w*.14&&px<o.x+o.w*.86&&py>o.y+o.h*.14&&py<o.y+o.h*.86);
+      if(hit&&(!d.movedAt||Math.hypot(px-d.movedAt.x,py-d.movedAt.y)>(hit.c===d.lastHit?28:12))){
+        const before=new Map(d.slots.map(o=>[o.c,o]));
+        stopAnimations();
+        if(d.c.compareDocumentPosition(hit.c)&Node.DOCUMENT_POSITION_FOLLOWING)hit.c.after(d.c);else hit.c.before(d.c);
+        d.slots=readSlots(); d.lastHit=hit.c;d.movedAt={x:px,y:py};
+        if(!window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+          d.slots.forEach(o=>{const a=before.get(o.c);if(!a||!o.c.animate)return;const dx=a.x-o.x,dy=a.y-o.y;if(dx||dy)animations.set(o.c,o.c.animate([{transform:`translate3d(${dx}px,${dy}px,0)`},{transform:'none'}],{duration:175,easing:'cubic-bezier(.2,.8,.25,1)'}));});
+      }
+    }
+    if(drag===d&&!finishing)d.raf=requestAnimationFrame(updateDrag);
   };
-  const moveDrag=(e)=>{
-    const c=drag.c;
-    const hit=[...grid.querySelectorAll('.home-card[data-card-id]')].filter(x=>x!==c&&!x.hidden).find(o=>{ const r=o.getBoundingClientRect(), mx=r.width*.22, my=r.height*.22; return e.clientX>r.left+mx&&e.clientX<r.right-mx&&e.clientY>r.top+my&&e.clientY<r.bottom-my; });
-    if(hit){ if(c.compareDocumentPosition(hit)&Node.DOCUMENT_POSITION_FOLLOWING) hit.after(c); else hit.before(c); }
-    c.style.setProperty('transform','none','important'); const r=c.getBoundingClientRect();
-    c.style.setProperty('transform',`translate(${(e.clientX-drag.gx-r.left).toFixed(1)}px,${(e.clientY-drag.gy-r.top).toFixed(1)}px) scale(1.05)`,'important');
-    if(e.clientY<90) window.scrollBy(0,-14); else if(e.clientY>window.innerHeight-150) window.scrollBy(0,14);
+  const startDrag=()=>{
+    if(!press||drag)return;
+    const st=press, c=st.c;
+    grid.classList.add('hc-moving');
+    const r=c.getBoundingClientRect(), clone=c.cloneNode(true), layer=document.createElement('div');
+    layer.className='home-grid veri-bento hc-drag-layer';layer.setAttribute('aria-hidden','true');layer.setAttribute('inert','');
+    clone.removeAttribute('id'); clone.querySelectorAll('[id]').forEach(x=>x.removeAttribute('id')); clone.querySelector('.hc-minus')?.remove();
+    const cs=getComputedStyle(c);
+    layer.style.setProperty('width',r.width+'px','important');
+    layer.style.setProperty('height',r.height+'px','important');
+    clone.style.setProperty('height',r.height+'px','important');clone.style.setProperty('border-radius',cs.borderRadius,'important');
+    layer.appendChild(clone); document.body.appendChild(layer);c.classList.add('hc-slot');
+    drag={c,layer,x:st.x,y:st.y,gx:st.x-r.left,gy:st.y-r.top,original:order.slice(),raf:0};
+    drag.slots=readSlots();
+    layer.style.transform=`translate3d(${r.left}px,${r.top}px,0)`;
+    if(st.kind==='pointer'){try{grid.setPointerCapture(st.pid);}catch(_){}}
+    drag.raf=requestAnimationFrame(updateDrag);buzz();
   };
-  const endPress=(e)=>{
+  const endPress=(cancel=false)=>{
     clearTimeout(lpTimer);
-    if(!press||(e&&e.pointerId!==press.pid)) return;
-    const st=press; press=null;
+    if(!press)return;
+    if(drag&&!cancel&&grid.isConnected)updateDrag(performance.now(),true);
+    const st=press;press=null;
     if(drag){
-      const c=drag.c; drag=null; c.classList.remove('dragging'); c.style.removeProperty('transform');
-      try{ c.releasePointerCapture(st.pid); }catch(x){}
-      order=[...grid.querySelectorAll('.home-card[data-card-id]')].map(x=>x.dataset.cardId); save();
-    } else if(editing&&!st.moved&&e&&e.type==='pointerup'){
+      const d=drag;drag=null;
+      cancelAnimationFrame(d.raf);stopAnimations();d.layer.remove();d.c.classList.remove('hc-slot');grid.classList.remove('hc-moving');
+      if(st.kind==='pointer'){try{grid.releasePointerCapture(st.pid);}catch(_){}}
+      if(cancel){order=d.original;if(grid.isConnected)layout();}
+      else{order=[...grid.querySelectorAll('.home-card[data-card-id]')].map(x=>x.dataset.cardId);save();}
+      ignoreClickUntil=Date.now()+420;
+    }else if(editing&&!st.moved&&!cancel){
       const now=Date.now();
-      if(tapId===st.id&&now-tapT<340){ tapId=null; toggleSize(st.id); } else { tapId=st.id; tapT=now; }
+      if(tapId===st.id&&now-tapT<340){tapId=null;toggleSize(st.id);}else{tapId=st.id;tapT=now;}
     }
   };
+  const beginPress=(event,point,kind,pid)=>{
+    const c=cardOf(event.target);
+    if(press||!c||event.target.closest?.('.hc-minus'))return;
+    const st={c,id:c.dataset.cardId,x:point.clientX,y:point.clientY,moved:false,kind,pid};press=st;
+    if(!editing)lpTimer=setTimeout(()=>{if(press===st&&!st.moved&&grid.isConnected){setEditing(true);startDrag();}},440);
+  };
+  const movePress=(event,point)=>{
+    if(!press)return;
+    if(!press.moved&&Math.hypot(point.clientX-press.x,point.clientY-press.y)>7){
+      press.moved=true;clearTimeout(lpTimer);
+      if(editing)startDrag();
+    }
+    if(drag){if(event.cancelable)event.preventDefault();drag.x=point.clientX;drag.y=point.clientY;}
+  };
+  const activeTouch=(e)=>press?.kind==='touch'&&Array.from(e.changedTouches).find(t=>t.identifier===press.pid);
   if(!grid.dataset.editBound){
     grid.dataset.editBound='1';
     grid.addEventListener('click',(e)=>{
       if(!editing) return;
+      if(Date.now()<ignoreClickUntil){e.preventDefault();e.stopPropagation();return;}
       const m=e.target.closest&&e.target.closest('.hc-minus');
       e.preventDefault(); e.stopPropagation();
       if(!m) return;
@@ -8858,20 +8910,16 @@ function initHomeWidgetControls(){
       if(order.filter(x=>x!==id&&isOn(x)).length===0){ toast('Deja al menos una tarjeta en inicio'); return; }
       cfg.shown[id]=false; save(); layout(); drawPanel(); buzz();
     },true);
-    grid.addEventListener('pointerdown',(e)=>{
-      const c=cardOf(e.target); if(!c||(e.target.closest&&e.target.closest('.hc-minus'))) return;
-      if(e.pointerType==='mouse'&&e.button!==0) return;
-      const st={c,id:c.dataset.cardId,x:e.clientX,y:e.clientY,moved:false,pid:e.pointerId}; press=st;
-      if(!editing) lpTimer=setTimeout(()=>{ if(press===st&&!st.moved){ press=null; setEditing(true); } },550);
-    });
-    grid.addEventListener('pointermove',(e)=>{
-      if(!press||e.pointerId!==press.pid) return;
-      if(!press.moved&&Math.hypot(e.clientX-press.x,e.clientY-press.y)>8){ press.moved=true; clearTimeout(lpTimer); if(editing) startDrag(e); }
-      if(drag) moveDrag(e);
-    });
-    grid.addEventListener('pointerup',endPress);
-    grid.addEventListener('pointercancel',endPress);
-    grid.addEventListener('touchmove',(e)=>{ if(drag) e.preventDefault(); },{passive:false});
+    // Touch stays scrollable until a hold or drag is recognized. The moving preview never captures taps.
+    grid.addEventListener('touchstart',e=>{if(e.touches.length!==1){endPress(true);return;}const t=e.changedTouches[0];if(t)beginPress(e,t,'touch',t.identifier);},{passive:true});
+    grid.addEventListener('touchmove',e=>{const t=activeTouch(e);if(t)movePress(e,t);},{passive:false});
+    grid.addEventListener('touchend',e=>{if(!activeTouch(e))return;if(drag){const t=activeTouch(e);drag.x=t.clientX;drag.y=t.clientY;if(e.cancelable)e.preventDefault();}endPress(false);},{passive:false});
+    grid.addEventListener('touchcancel',e=>{if(activeTouch(e))endPress(true);});
+    grid.addEventListener('pointerdown',e=>{if(e.pointerType!=='touch'&&e.button===0)beginPress(e,e,'pointer',e.pointerId);});
+    grid.addEventListener('pointermove',e=>{if(press?.kind==='pointer'&&e.pointerId===press.pid)movePress(e,e);});
+    grid.addEventListener('pointerup',e=>{if(press?.kind==='pointer'&&e.pointerId===press.pid){if(drag){drag.x=e.clientX;drag.y=e.clientY;}endPress(false);}});
+    grid.addEventListener('pointerleave',e=>{if(!drag&&press?.kind==='pointer'&&e.pointerId===press.pid)endPress(true);});
+    for(const name of ['pointercancel','lostpointercapture'])grid.addEventListener(name,e=>{if(press?.kind==='pointer'&&e.pointerId===press.pid)endPress(true);});
     grid.addEventListener('contextmenu',(e)=>{ if(cardOf(e.target)) e.preventDefault(); });
   }
   if(btn&&panel&&!btn.dataset.bound){ btn.dataset.bound='1'; btn.addEventListener('click',()=>setEditing(!editing)); }
@@ -14072,4 +14120,15 @@ html.lite .bud-cluster{-webkit-backdrop-filter:none;backdrop-filter:none;box-sha
 .bud-left-sub{text-align:center;font-size:12.5px;color:var(--text-2);margin:8px 0 0;font-weight:600}
 .bud-head .bud-hero{margin-top:14px}
 .bud-head .bud-actions{margin-top:26px}
+</style>
+
+<style id="veri-soft-controls">
+#app .btn,#app .hc-done,.veri-photo-modal .rep-cap-btn{border-radius:999px!important}
+.veri-photo-modal .rep-cap-bigbtn{border-radius:24px}
+#app input[type="search"],#app .home-search,#app .settings-search{border-radius:999px!important}
+#app :is(#repSearchInput,#rvSearchInput,#searchInput){min-height:44px;padding-left:16px;padding-right:16px}
+.home-grid.veri-bento.hc-moving>.home-card{animation:none!important;transition:none!important}
+.home-grid.veri-bento>.home-card.hc-slot{opacity:.23!important;pointer-events:none;box-shadow:none!important;outline:2px dashed var(--accent);outline-offset:-3px}
+.home-grid.veri-bento.hc-drag-layer{display:grid!important;position:fixed!important;top:0!important;left:0!important;margin:0!important;padding:0!important;max-width:none!important;overflow:visible!important;box-sizing:border-box!important;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr)!important;grid-auto-rows:auto!important;gap:0!important;pointer-events:none!important;z-index:100100;will-change:transform}
+.home-grid.veri-bento.hc-drag-layer>.home-card{grid-area:1 / 1!important;box-sizing:border-box!important;min-height:0!important;max-height:none!important;aspect-ratio:auto!important;transform:none!important;animation:none!important;transition:none!important;opacity:1!important;pointer-events:none!important;box-shadow:0 20px 56px #0005!important;outline:1px solid var(--glass-border)}
 </style>
