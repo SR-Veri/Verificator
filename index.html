@@ -13197,6 +13197,7 @@ async function repCapDoSend(){
       const target=candidates.get(id);
       const replace=(state.repetitionPhotos||[]).filter(f=>String(f.repeticionId)===id&&f.estado==='repetir').map(f=>f.id);
       const items=requested.length===1&&id===parentKey?c.files.slice():c.files.map(it=>({file:it.file,url:null,thumb:null,path:null,saved:false}));
+      for(const it of items){if(!it.op&&!it.path)it.op=crypto.randomUUID();}
       const job={id,name:target.nombreProducto||target.codigoProducto||'Producto',items,total:items.length,done:0,status:'queued',replace};
       staged.push(job);
     }
@@ -13254,10 +13255,13 @@ async function repUploadRetry(fn){
   }
   throw err;
 }
-async function repEnsureUploadRegistered(repId,path,name){
+async function repEnsureUploadRegistered(repId,path,name,verifyFirst=true){
   if(state.repetitionPhotos.some(f=>String(f.repeticionId)===String(repId)&&f.path===path))return;
-  const found=await sb(`repeticion_fotos?repeticion_id=eq.${encodeURIComponent(String(repId))}&ruta_archivo=eq.${encodeURIComponent(path)}&select=id&limit=1`,{silent:true});
-  if(!found?.length)await insertRepPhoto(repId,path,name);
+  if(verifyFirst){
+    const found=await sb(`repeticion_fotos?repeticion_id=eq.${encodeURIComponent(String(repId))}&ruta_archivo=eq.${encodeURIComponent(path)}&select=id&limit=1`,{silent:true});
+    if(found?.length)return;
+  }
+  await insertRepPhoto(repId,path,name);
 }
 function repUploadInner(job){
   const err=job.status==='error';
@@ -13294,13 +13298,17 @@ async function repUploadRun(job){
     for(let i=0;i<job.items.length;i++){
       const it=job.items[i];
       if(state.repUploads?.[key]!==job||actor!==state.session)return;
+      let checkRegistration=!!it.path; // al recuperar un envío, la foto pudo haberse registrado antes de perder la conexión
       if(!it.path){ if(!it.op){it.op=crypto.randomUUID();await repJobPersist(job);} it.path=await withRetry(()=>uploadVeriPhoto(it.file, r.id, {skipSave:true,op:it.op})); await repJobPersist(job); }     // cada archivo se sube una sola vez
       if(!it.saved){
         const oldId=job.replace[i];
         if(oldId!==undefined){
           const now=new Date().toISOString();
           await withRetry(()=>patchRepPhoto(oldId,{foto_path:it.path,ruta_archivo:it.path,nombre_archivo:it.file.name,estado:'pendiente',estado_revision:'pendiente',subida_en:now,fecha_subida:now,revisada_en:null,fecha_revision:null,revisada_por:null,revisado_por:null,aprobada_en:null,eliminar_despues_de:null}));
-        } else await withRetry(()=>repEnsureUploadRegistered(r.id,it.path,it.file.name));
+        } else await withRetry(()=>{
+          const verify=checkRegistration;checkRegistration=true;
+          return repEnsureUploadRegistered(r.id,it.path,it.file.name,verify);
+        });
         it.saved=true; await repJobPersist(job);
       }
       if(!first) first=it.path;
