@@ -122,6 +122,14 @@ const auth=singlePhotoSession(),urls=new Map(),ids=new WeakMap();
 let epoch=0;
 const isPath=p=>typeof p==='string'&&p.startsWith('r2:forward-v3/');
 function dispose(){epoch++;for(const u of urls.values())URL.revokeObjectURL(u);urls.clear();}
+async function readPhotoBlob(path,code){
+ if(!isPath(path)||!auth.active(code))return null;
+ const e=epoch;
+ const r=await auth.photo('/forward-read?'+new URLSearchParams({key:path.slice(3)}),code,{method:'GET'});
+ const blob=await r.blob();if(e!==epoch||!auth.active(code))return null;
+ if(!blob.type.startsWith('image/'))throw Error('Archivo de R2 no válido');
+ return blob;
+}
 function operation(file,rep,value){
  if(value)return value;
  let seq=ids.get(file);if(!seq){seq=new Map();ids.set(file,seq);}
@@ -139,12 +147,12 @@ window.veriR2Forward=Object.freeze({isPath,
   const v=await r.json();if(!isPath(v.path))throw Error('R2 no confirmó la ruta de la foto');
   return v.path;
  },
+ readBlob:readPhotoBlob,
+ cached(path,code){return auth.active(code)?urls.get(code+'|'+path)||'':'';},
  async read(path,code){
   if(!isPath(path)||!auth.active(code))return '';
   const k=code+'|'+path, e=epoch;if(urls.has(k))return urls.get(k);
-  const r=await auth.photo('/forward-read?'+new URLSearchParams({key:path.slice(3)}),code,{method:'GET'});
-  const blob=await r.blob();if(e!==epoch||!auth.active(code))return '';
-  if(!blob.type.startsWith('image/'))throw Error('Archivo de R2 no válido');
+  const blob=await readPhotoBlob(path,code);if(!blob||e!==epoch||!auth.active(code))return '';
   if(urls.has(k))return urls.get(k);
   const val=URL.createObjectURL(blob);urls.set(k,val);
   if(urls.size>48){const first=urls.keys().next().value;URL.revokeObjectURL(urls.get(first));urls.delete(first);}
@@ -1369,6 +1377,7 @@ html.veri-rep-search,html.veri-rep-search body{overscroll-behavior-y:none}
 .rep-review-shell{display:grid;grid-template-columns:minmax(250px,.8fr) minmax(0,1.5fr);gap:14px;align-items:stretch}
 .rep-review-info{padding:18px;display:flex;flex-direction:column;gap:12px}
 .rep-review-photo{min-height:360px;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;background:var(--input-bg);border-radius:18px}
+[data-review-original][hidden],[data-review-retry][hidden]{display:none!important}
 .rep-review-photo img{max-width:100%;max-height:68vh;object-fit:contain;cursor:grab;transform-origin:center center;user-select:none;-webkit-user-drag:none;touch-action:none;will-change:transform}
 .rep-review-inline-controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:7px;margin-top:10px}
 .rep-review-inline-controls .btn{min-width:42px}
@@ -8688,6 +8697,7 @@ function logout(){
   document.getElementById('veriInlinePhotoAccess')?.close();
   window.veriR2Forward?.clear();
   veriPhotoUrlCache.clear();
+  revResetPhotoCache();
   localStorage.removeItem('vp_session');
   sessionStorage.removeItem('vp_admin_unlocked');
   state.session = null; state.tab='home'; state.repSearch=''; state.repReviewHistory=null; repSaveSearch();
@@ -9912,15 +9922,22 @@ function applyInlineReviewTransform(img,scale,rotation,x,y,direct){
 const revBlobCache=new Map(), revThumbCache=new Map(), revTierCache=new Map(), revInflight=new Map();
 let revTxOK=(()=>{try{const v=sessionStorage.getItem('veri_rev_tx');return v===null?null:v==='1';}catch(e){return null;}})();
 function revSetTx(ok){revTxOK=ok;try{sessionStorage.setItem('veri_rev_tx',ok?'1':'0');}catch(e){}}
+let revPhotoEpoch=0;
+function revResetPhotoCache(){
+  revPhotoEpoch++; __revStageTok++; __revPre++; revBgQ.length=0; revCurPath=''; revStagePending=null;
+  for(const u of revBlobCache.values())try{URL.revokeObjectURL(u);}catch(_){}
+  for(const m of [revBlobCache,revThumbCache,revTierCache,revInflight,revRank,revFailed])m.clear();
+  revPlan=[];
+}
 let revCurPath='', revStagePending=null, __revStageTok=0, __revPre=0, revBg=0; const revBgQ=[];
 const revRank=new Map(), revFailed=new Set(); let revPlan=[];
 /* Cuántas fotos completas se mantienen en memoria: menos en celular / modo ligero / ahorro de datos. */
 function revCap(){
   try{
-    if(document.documentElement.classList.contains('lite')) return 10;
-    if(navigator.connection&&navigator.connection.saveData) return 8;
+    if(document.documentElement.classList.contains('lite')) return 4;
+    if(navigator.connection&&navigator.connection.saveData) return 3;
     const mobile=window.matchMedia&&matchMedia('(max-width:760px)').matches, mem=navigator.deviceMemory||4;
-    return mobile?(mem>=6?30:20):(mem>=8?80:50);
+    return mobile?(mem>=6?10:6):(mem>=8?20:12);
   }catch(e){ return 30; }
 }
 function revBlobTrim(){
@@ -9946,7 +9963,7 @@ function revPrePaint(){
 }
 function revBlobTouch(path){ const o=revBlobCache.get(path); if(o){ revBlobCache.delete(path); revBlobCache.set(path,o); } return o||''; }
 async function revTierUrl(path,w,q){
-  if(window.veriR2Forward?.isPath(path)) return await refreshVeriPhotoUrl(path);
+  if(window.veriR2Forward?.isPath(path)) return ''; // un original de R2 no se descarga dos veces como miniatura
   if(!path||revTxOK===false) return '';
   const k=path+'|'+w; if(revTierCache.has(k)) return revTierCache.get(k);
   try{
@@ -9955,13 +9972,14 @@ async function revTierUrl(path,w,q){
     revTierCache.set(k,data.signedUrl); return data.signedUrl;
   }catch(e){ revSetTx(false); return ''; }
 }
-async function revMakeThumb(path,blob){
+async function revMakeThumb(path,blob,epoch=revPhotoEpoch){
   if(revThumbCache.has(path)) return;
   try{
     let bmp; try{ bmp=await createImageBitmap(blob,{resizeWidth:240,resizeQuality:'medium',imageOrientation:'from-image'}); }catch(e){ bmp=await createImageBitmap(blob); }
     const sc=Math.min(1,240/bmp.width), cw=Math.max(1,Math.round(bmp.width*sc)), ch=Math.max(1,Math.round(bmp.height*sc));
     const c=document.createElement('canvas'); c.width=cw; c.height=ch; c.getContext('2d').drawImage(bmp,0,0,cw,ch);
     try{ bmp.close&&bmp.close(); }catch(e){}
+    if(epoch!==revPhotoEpoch)return;
     revThumbCache.set(path,c.toDataURL('image/jpeg',.72));
     if(revThumbCache.size>300) revThumbCache.delete(revThumbCache.keys().next().value);
     document.querySelectorAll('.rep-thumbs img[data-rev-path]').forEach(im=>{ if(im.dataset.revPath===path&&!im.getAttribute('src')) im.src=revThumbCache.get(path); });
@@ -9969,13 +9987,23 @@ async function revMakeThumb(path,blob){
 }
 function revFetchFull(path,high){
   const hit=revBlobTouch(path); if(hit) return Promise.resolve(hit);
+  if(!path)return Promise.resolve('');
   if(revInflight.has(path)) return revInflight.get(path);
-  const url=veriPhotoUrl(path); if(!url) return Promise.resolve('');
-  const p=fetch(url,{priority:high?'high':'low'}).then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.blob(); })
-    .then(blob=>{ const o=URL.createObjectURL(blob); revBlobCache.set(path,o); revFailed.delete(path); revBlobTrim(); revMakeThumb(path,blob); revPrePaint(); return o; })
-    .catch(e=>{ console.warn('Foto completa no disponible por fetch',e.message||e); revFailed.add(path); revPrePaint(); return ''; })
-    .finally(()=>revInflight.delete(path));
-  revInflight.set(path,p); return p;
+  const actor=state.session, epoch=revPhotoEpoch;
+  const task=(async()=>{
+    if(window.veriR2Forward?.isPath(path))return await window.veriR2Forward.readBlob(path,actor);
+    const url=veriPhotoUrl(path)||await refreshVeriPhotoUrl(path);
+    if(!url)return null;
+    const r=await fetch(url,{priority:high?'high':'low'});if(!r.ok)throw Error('HTTP '+r.status);
+    return await r.blob();
+  })().then(blob=>{
+    if(epoch!==revPhotoEpoch||actor!==state.session)return '';
+    if(!blob)throw Error('No hay acceso a esta foto');
+    const o=URL.createObjectURL(blob);revBlobCache.set(path,o);revFailed.delete(path);revBlobTrim();
+    revMakeThumb(path,blob,epoch);revPrePaint();return o;
+  }).catch(e=>{if(epoch===revPhotoEpoch&&actor===state.session){console.warn('No se pudo cargar la foto de revisión',e.message||e);revFailed.add(path);revPrePaint();}return '';})
+    .finally(()=>{if(revInflight.get(path)===task)revInflight.delete(path);});
+  revInflight.set(path,task);return task;
 }
 function revBgPump(){
   const lim=revCap()>40?3:2;
@@ -10009,10 +10037,15 @@ function revHydrateStage(){
   const path=img.dataset.revPath, tok=++__revStageTok, stage=img.closest('[data-review-stage]');
   const badge=stage&&stage.querySelector('.rev-q');
   const setB=(st,txt)=>{ if(!badge) return; badge.dataset.s=st; const t=badge.querySelector('span'); if(t&&txt) t.textContent=txt; };
-  const alive=()=>tok===__revStageTok;
+  const alive=()=>img.isConnected&&tok===__revStageTok;
+  const retry=stage?.querySelector('[data-review-retry]');
+  const link=stage?.parentElement?.querySelector('[data-review-original]');
+  const linkTo=u=>{if(link&&u){link.href=u;link.hidden=false;}};
+  const failed=()=>{setB('lo','No se pudo cargar');if(retry)retry.hidden=false;};
+  if(retry){retry.hidden=true;retry.onclick=()=>{revHydrateStage();};}
   revCurPath=path;
   const have=revBlobTouch(path);
-  if(have){ img.dataset.revFull='1'; revSwap(img,have,false,alive); setB('hd'); revStagePending=null; return; }
+  if(have){ img.dataset.revFull='1'; revSwap(img,have,false,alive).then(ok=>{if(alive()){if(ok){setB('hd');linkTo(have);}else failed();}}); revStagePending=null; return; }
   setB('lo','Cargando…');
   const th=revThumbCache.get(path);
   if(th) revSwap(img,th,true,()=>alive()&&img.dataset.revFull!=='1').then(ok=>{ if(ok&&alive()&&img.dataset.revFull!=='1') setB('lo','Mejorando calidad…'); });
@@ -10029,8 +10062,8 @@ function revHydrateStage(){
     img.dataset.revFull='1';
     const ok=obj?await revSwap(img,obj,false,alive):false;
     if(!alive()) return;
-    if(!ok){ const u=veriPhotoUrl(path); if(u) img.src=u; img.classList.remove('rev-lo'); }
-    setB('hd');
+    if(!ok){failed();return;}
+    setB('hd');linkTo(obj);
   });
 }
 function revHydrateThumbs(){
@@ -10053,8 +10086,6 @@ function revHydrate(){
 if(!window.__revResize){ window.__revResize=true; window.addEventListener('resize',()=>{ const i=document.querySelector('[data-review-inline-image]'); if(i) revFit(i); }); }
 async function revEnsureUrls(paths){
   const pending=[...new Set(paths.filter(p=>p&&!veriPhotoUrlCache.has(p)))];
-  const forward=pending.filter(p=>window.veriR2Forward?.isPath(p));
-  await Promise.all(forward.map(p=>refreshVeriPhotoUrl(p).catch(()=>'')));
   const need=pending.filter(p=>!window.veriR2Forward?.isPath(p));
   if(!need.length) return;
   try{
@@ -10062,14 +10093,7 @@ async function revEnsureUrls(paths){
     if(!error&&data) data.forEach(d=>{ if(d&&d.signedUrl&&d.path) veriPhotoUrlCache.set(d.path,d.signedUrl); });
   }catch(e){ console.warn('Lote de URLs no disponible',e.message||e); }
 }
-function revWarmQueue(){
-  const P=getReviewProducts();
-  revEnsureUrls(P.flatMap(pr=>pr.photos.map(ph=>ph.path))).then(()=>{
-    // si la vista se pintó antes de tener las URLs firmadas, se repinta una sola vez
-    if(state.tab==='rep'&&state.repView==='review'&&P.length&&!document.querySelector('[data-review-inline-image]')) render();
-    else revPreloadAround();
-  });
-}
+function revWarmQueue(){ if(document.querySelector('[data-review-inline-image]'))revPreloadAround(); }
 async function revPreloadAround(){
   const tok=++__revPre; revBgQ.length=0;
   const P=getReviewProducts();
@@ -10207,10 +10231,10 @@ function renderRepReview(){
     <div class="rep-sel-box"><div class="small-note">FOTO ${pos} DE ${nTotal} · ${stLabel}</div><div class="rep-detail"><strong>Foto de repetición tomada por:</strong> ${escapeHtml(who)}</div><div class="rep-detail"><strong>Archivo:</strong> ${escapeHtml(sel.nombreArchivo||String(sel.path||'').split('/').pop())}</div></div>
     ${reasonBanners}
     <div class="row wrap" style="gap:8px">${actBtns}</div>${navBtns}<div class="small-note">Cada motivo se archiva cuando se aprueban todas sus fotos. La descarga usa el código del producto.</div></section>`;
-  const thumbs=photos.map((p,i)=>{const u=veriPhotoUrl(p.path);const mark=p.estado==='aprobada'?'✓':p.estado==='repetir'?'↻':'';
+  const thumbs=photos.map((p,i)=>{const u=p.path;const mark=p.estado==='aprobada'?'✓':p.estado==='repetir'?'↻':'';
     return `<button type="button" class="rep-thumb st-${p.estado} ${p.key===sel.key?'active':''}" data-review-thumb="${p.key}" title="Foto ${i+1} · ${p.estado==='aprobada'?'aprobada':p.estado==='repetir'?'devuelta':'pendiente'}" aria-label="Ver foto ${i+1} de ${nTotal}">${u?`<img ${revThumbCache.get(p.path)?`src="${revThumbCache.get(p.path)}" `:''}data-rev-path="${escapeHtml(p.path)}" alt="Foto ${i+1}" loading="lazy" decoding="async" fetchpriority="low">`:''}<span class="n">${i+1}</span>${mark?`<span class="st">${mark}</span>`:''}</button>`;}).join('');
   const photoArrows=nTotal>1?`<span class="rep-photo-count">${pos} / ${nTotal}</span><button type="button" class="rep-photo-arrow l" data-review-photo-arrow="-1" aria-label="Foto anterior" title="${pos===1?'Ir a la última foto':'Foto anterior'}">‹</button><button type="button" class="rep-photo-arrow r" data-review-photo-arrow="1" aria-label="Foto siguiente" title="${pos===nTotal?'Volver a la primera foto':'Foto siguiente'}">›</button>`:'';
-  const stage=`<div class="rep-review-photo${sel.estado==='aprobada'?' is-approved':''}" data-review-stage="${sel.key}">${url?`<img ${revBlobCache.get(sel.path)?`src="${revBlobCache.get(sel.path)}" `:''}alt="Foto de ${pName}" data-review-inline-image="${sel.key}" data-rev-path="${escapeHtml(sel.path)}" draggable="false" decoding="async" fetchpriority="high"><span class="rev-q" data-s="${revBlobCache.get(sel.path)?'hd':'lo'}"><i></i><span>Cargando…</span></span>`:'<p class="small-note">No hay imagen disponible.</p>'}${photoArrows}${sel.estado==='aprobada'?'<span class="rep-approved-badge">✓ Aprobada</span>':''}</div><div class="rep-review-inline-controls">${url?`<button type="button" class="btn secondary sm" data-review-zoom="out" aria-label="Alejar">−</button><span class="rep-review-zoom-label" data-review-zoom-label="${sel.key}">100%</span><button type="button" class="btn secondary sm" data-review-zoom="in" aria-label="Acercar">＋</button><button type="button" class="btn secondary sm" data-review-reset="${sel.key}">Ajustar</button><button type="button" class="btn secondary sm" data-review-rotate="${sel.key}">↻ Girar</button><a class="btn secondary sm" href="${url}" target="_blank" rel="noopener">Abrir original ↗</a>`:''}<button type="button" class="btn secondary sm" data-review-wide="1" title="${wide?'Volver a la vista normal (Esc)':'Ampliar la zona de la foto'}">${wide?'⤡ Reducir':'⤢ Ampliar'}</button></div>`;
+  const stage=`<div class="rep-review-photo${sel.estado==='aprobada'?' is-approved':''}" data-review-stage="${sel.key}">${sel.path?`<img ${revBlobCache.get(sel.path)?`src="${revBlobCache.get(sel.path)}" `:''}alt="Foto de ${pName}" data-review-inline-image="${sel.key}" data-rev-path="${escapeHtml(sel.path)}" draggable="false" decoding="async" fetchpriority="high"><span class="rev-q" data-s="${revBlobCache.get(sel.path)?'hd':'lo'}"><i></i><span>Cargando…</span></span><button type="button" class="btn secondary sm" data-review-retry hidden style="position:absolute;left:12px;bottom:12px">Reintentar</button>`:'<p class="small-note">No hay imagen disponible.</p>'}${photoArrows}${sel.estado==='aprobada'?'<span class="rep-approved-badge">✓ Aprobada</span>':''}</div><div class="rep-review-inline-controls">${sel.path?`<button type="button" class="btn secondary sm" data-review-zoom="out" aria-label="Alejar">−</button><span class="rep-review-zoom-label" data-review-zoom-label="${sel.key}">100%</span><button type="button" class="btn secondary sm" data-review-zoom="in" aria-label="Acercar">＋</button><button type="button" class="btn secondary sm" data-review-reset="${sel.key}">Ajustar</button><button type="button" class="btn secondary sm" data-review-rotate="${sel.key}">↻ Girar</button><a class="btn secondary sm" data-review-original ${url?`href="${url}"`:'hidden'} target="_blank" rel="noopener">Abrir original ↗</a>`:''}<button type="button" class="btn secondary sm" data-review-wide="1" title="${wide?'Volver a la vista normal (Esc)':'Ampliar la zona de la foto'}">${wide?'⤡ Reducir':'⤢ Ampliar'}</button></div>`;
   return renderRevFilters()+loopNote+wideReasons+`<div class="rep-review-shell${wide?' wide':''}">${info}<section class="card glass" style="padding:12px"><div class="rep-review-split"><div class="rep-review-main">${stage}</div>${nTotal>1||true?`<div class="rep-thumbs" role="list" aria-label="Fotos de este producto">${thumbs}</div>`:''}</div></section></div>`;
 }
 function repParseId(code){
@@ -10634,7 +10658,8 @@ async function refreshRepPhotos(){
       subidaEn:f.subida_en||f.fecha_subida||null, revisadaEn:f.revisada_en||f.fecha_revision||null,
       aprobadaEn:f.aprobada_en||null, eliminarDespuesDe:f.eliminar_despues_de||null
     }));
-    const paths=[...new Set(state.repetitionPhotos.map(f=>f.path).filter(Boolean))];
+    const inReview=state.tab==='rep'&&state.repView==='review';
+    const paths=[...new Set(state.repetitionPhotos.map(f=>f.path).filter(p=>p&&(!inReview||!window.veriR2Forward?.isPath(p))))];
     await Promise.all(paths.map(async path=>{try{await refreshVeriPhotoUrl(path)}catch(e){console.warn('URL multifoto no disponible',e.message||e)}}));
     repPurgeExpiredPhotos();
   }catch(e){ console.warn('No se pudo cargar repeticion_fotos; se conserva el flujo anterior.',e.message||e); state.repetitionPhotos=[]; }
@@ -10799,13 +10824,12 @@ function veriStorageClient(){
   if(!window.__veriStorageClient) window.__veriStorageClient=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
   return window.__veriStorageClient;
 }
-function veriPhotoUrl(path){ return path ? (veriPhotoUrlCache.get(path)||'') : ''; }
+function veriPhotoUrl(path){return window.veriR2Forward?.isPath(path)?window.veriR2Forward.cached(path,state.session):path?(veriPhotoUrlCache.get(path)||''):'';}
 async function refreshVeriPhotoUrl(path){
   if(!path) return '';
   if(window.veriR2Forward?.isPath(path)){
     const url=await window.veriR2Forward.read(path,state.session);
-    if(url) veriPhotoUrlCache.set(path,url);
-    return url;
+    return url; // en R2 solamente la caché propietaria conoce cuándo se revoca la URL
   }
   const {data,error}=await veriStorageClient().storage.from('veri-repetition-photos').createSignedUrl(path,3600);
   if(error) throw error;
@@ -10814,7 +10838,8 @@ async function refreshVeriPhotoUrl(path){
   return url;
 }
 async function refreshVeriPhotoUrls(){
-  const paths=[...new Set((state.repeticiones||[]).map(r=>r.fotoPath).filter(Boolean))];
+  const inReview=state.tab==='rep'&&state.repView==='review';
+  const paths=[...new Set((state.repeticiones||[]).map(r=>r.fotoPath).filter(p=>p&&(!inReview||!window.veriR2Forward?.isPath(p))))];
   await Promise.all(paths.map(async p=>{try{await refreshVeriPhotoUrl(p);}catch(e){console.warn('No se pudo generar URL firmada para una foto de Veri:',e.message||e);}}));
   if(state.tab==='rep') repRenderBackground();
 }
@@ -12446,7 +12471,7 @@ function bindTabEvents(){
       const end=e=>{ if(e.type==='pointerup'&&tapS&&!tapS.m&&pts.size===1&&Date.now()-tapS.t<350){ const n=Date.now(); if(lastTap&&n-lastTap.t<400&&Math.hypot(lastTap.x-e.clientX,lastTap.y-e.clientY)<45){ toggleZoom(e.clientX,e.clientY); lastTap=null; } else lastTap={t:n,x:e.clientX,y:e.clientY}; } tapS=null; pts.delete(e.pointerId); if(pts.size<2) pin=null; if(pts.size===1){ const r1=[...pts.values()][0]; drag={x:r1.x,y:r1.y,ox:Number(img.dataset.x||0),oy:Number(img.dataset.y||0)}; } else if(pts.size===0) drag=null; };
       stage?.addEventListener('pointerup',end); stage?.addEventListener('pointercancel',end);
     });
-    document.querySelectorAll('[data-review-approve]').forEach(b=>b.onclick=async()=>{const id=b.dataset.reviewApprove;const mode=b.dataset.reviewPhotoMode;const item=mode==='multi'?state.repetitionPhotos.find(x=>String(x.id)===String(id)):null;const r=item?state.repeticiones.find(x=>String(x.id)===String(item.repeticionId)):state.repeticiones.find(x=>String(x.id)===String(id));const path=item?.path||r?.fotoPath;const __prev=item?{kind:'approve',mode:'multi',id:item.id,repId:item.repeticionId,prev:{estado:item.estado,motivo:item.motivo||''}}:{kind:'approve',mode:'legacy',id,repId:id,prevRepEstado:r?r.estado:undefined};const url=path?veriPhotoUrl(path):'';if(url) downloadApprovedPhoto(url,safePhotoFilename({...r,path}));try{const now=new Date().toISOString();if(item){await patchRepPhoto(item.id,{estado:'aprobada',estado_revision:'aprobada',revisada_en:now,fecha_revision:now,revisada_por:normalize(state.session||''),revisado_por:normalize(state.session||''),aprobada_en:now,eliminar_despues_de:new Date(Date.now()+86400000).toISOString()});await syncRepetitionCompletion(item.repeticionId);}else{await patchPhotoReview(id,{revision_estado:'aprobada',revision_motivo:'',revision_por:normalize(state.session||''),revision_fecha:now});if(r)r.estado='sent';}await refreshRepPhotos();revPush(__prev);revKeepGroup();state.repReviewPhoto=null;state.repReviewWide=false;toast('Foto aprobada; descarga iniciada · puedes deshacer');render();}catch(e){console.error(e);toast('No se pudo aprobar la foto.');}});
+    document.querySelectorAll('[data-review-approve]').forEach(b=>b.onclick=async()=>{const id=b.dataset.reviewApprove;const mode=b.dataset.reviewPhotoMode;const item=mode==='multi'?state.repetitionPhotos.find(x=>String(x.id)===String(id)):null;const r=item?state.repeticiones.find(x=>String(x.id)===String(item.repeticionId)):state.repeticiones.find(x=>String(x.id)===String(id));const path=item?.path||r?.fotoPath;const __prev=item?{kind:'approve',mode:'multi',id:item.id,repId:item.repeticionId,prev:{estado:item.estado,motivo:item.motivo||''}}:{kind:'approve',mode:'legacy',id,repId:id,prevRepEstado:r?r.estado:undefined};const url=path?(revBlobTouch(path)||veriPhotoUrl(path)||await revFetchFull(path,true)):'';if(path&&!url){toast('Primero carga la foto para revisarla.');return;}if(url) downloadApprovedPhoto(url,safePhotoFilename({...r,path}));try{const now=new Date().toISOString();if(item){await patchRepPhoto(item.id,{estado:'aprobada',estado_revision:'aprobada',revisada_en:now,fecha_revision:now,revisada_por:normalize(state.session||''),revisado_por:normalize(state.session||''),aprobada_en:now,eliminar_despues_de:new Date(Date.now()+86400000).toISOString()});await syncRepetitionCompletion(item.repeticionId);}else{await patchPhotoReview(id,{revision_estado:'aprobada',revision_motivo:'',revision_por:normalize(state.session||''),revision_fecha:now});if(r)r.estado='sent';}await refreshRepPhotos();revPush(__prev);revKeepGroup();state.repReviewPhoto=null;state.repReviewWide=false;toast('Foto aprobada; descarga iniciada · puedes deshacer');render();}catch(e){console.error(e);toast('No se pudo aprobar la foto.');}});
     document.querySelectorAll('[data-review-missing]').forEach(b=>b.onclick=async()=>{
       if(b.dataset.busy==='1') return;
       const item=state.repetitionPhotos.find(x=>String(x.id)===String(b.dataset.reviewMissing));
@@ -12457,7 +12482,7 @@ function bindTabEvents(){
       try{
         const m=falta.trim(), now=new Date().toISOString(), who=normalize(state.session||'');
         const r=state.repeticiones.find(x=>String(x.id)===String(item.repeticionId));
-        const url=item.path?veriPhotoUrl(item.path):''; if(url) downloadApprovedPhoto(url,safePhotoFilename({...r,path:item.path}));
+        const url=item.path?(revBlobTouch(item.path)||veriPhotoUrl(item.path)||await revFetchFull(item.path,true)):''; if(item.path&&!url){toast('Primero carga la foto para revisarla.');return;}if(url) downloadApprovedPhoto(url,safePhotoFilename({...r,path:item.path}));
         const entry={kind:'approve',mode:'multi',id:item.id,repId:item.repeticionId,prev:{estado:item.estado,motivo:item.motivo||''},missing:true,missingText:m};
         await patchRepPhoto(item.id,{estado:'aprobada',estado_revision:'aprobada',revisada_en:now,fecha_revision:now,revisada_por:who,revisado_por:who,aprobada_en:now,eliminar_despues_de:new Date(Date.now()+86400000).toISOString()});
         await patchPhotoReview(item.repeticionId,{revision_estado:'repetir',revision_motivo:'FALTA: '+m,revision_por:who,revision_fecha:now});
