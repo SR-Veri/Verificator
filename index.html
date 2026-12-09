@@ -26,9 +26,9 @@ function singlePhotoSession({fetcher=fetch, clock=Date.now,
   const codeOf=x=>String(x||'').trim().toUpperCase();
   const tokenOk=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
   const codeOk=x=>/^[A-Z0-9][A-Z0-9_-]{0,31}$/.test(x);
-  const rpc=(path,{token,method='GET',body}={})=>fetcher(authOrigin+path,{
+  const rpc=(path,{token,method='GET',body,signal}={})=>fetcher(authOrigin+path,{
     method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(token?{Authorization:'Bearer '+token}:{})},
-    ...(body?{body:JSON.stringify(body)}:{}),cache:'no-store',credentials:'omit',redirect:'error'
+    ...(body?{body:JSON.stringify(body)}:{}),signal,cache:'no-store',credentials:'omit',redirect:'error'
   });
   const validFor=code=>!!established && established.code===codeOf(code) && established.until>clock();
   /* Sesión de fotos persistente: se guarda en este dispositivo hasta cerrar sesión o hasta que el Worker la venza. */
@@ -71,6 +71,21 @@ function singlePhotoSession({fetcher=fetch, clock=Date.now,
     if(attempt!==generation){await rpc('/logout',{method:'POST',token:data.token,body:{}}).catch(()=>{});throw new Error('La cuenta cambió. Inicia sesión de nuevo.');}
     return useVerifiedLogin(code,data.token,data.expiresSeconds);
   }
+  async function verify(code){
+    if(!validFor(code))return false;
+    const current=established, rev=generation, ac=new AbortController();
+    const timeout=setTimeout(()=>ac.abort(),7000);
+    let res;
+    try{res=await rpc('/me',{token:current.token,signal:ac.signal});}
+    finally{clearTimeout(timeout);}
+    if(rev!==generation||established!==current||!validFor(code))return false;
+    if(res.status===401||res.status===403){established=null;generation++;save();return false;}
+    if(!res.ok)throw Error('No se pudo comprobar la sesión de fotos.');
+    const user=await res.json();
+    if(rev!==generation||established!==current||!validFor(code))return false;
+    if(user?.code!==current.code){established=null;generation++;save();return false;}
+    return true;
+  }
   async function photo(route,code,options){
     if(!/^\/forward-(read|upload)\?/.test(route))throw new Error('Acción de fotos no disponible.');
     if(!validFor(code))throw new Error('Tu sesión de Veri terminó. Conserva la foto y vuelve a iniciar sesión.');
@@ -100,7 +115,7 @@ function singlePhotoSession({fetcher=fetch, clock=Date.now,
     if(rev!==generation||!data||data.code!==target||!tokenOk(data.invite))throw new Error('No se pudo generar el enlace.');
     return 'https://sr-veri.github.io/Verificator/activar-fotos-veri.html#'+new URLSearchParams({code:data.code,invite:data.invite});
   }
-  return Object.freeze({login,activate,acceptProtectedPasskeySession:useVerifiedLogin,photo,close,invite,canInvite,active:validFor,canReview:code=>validFor(code)&&established.canReview});
+  return Object.freeze({login,activate,acceptProtectedPasskeySession:useVerifiedLogin,photo,close,invite,canInvite,verify,active:validFor,canReview:code=>validFor(code)&&established.canReview});
 }
 
 const auth=singlePhotoSession(),urls=new Map(),ids=new WeakMap();
@@ -116,7 +131,7 @@ window.veriR2Forward=Object.freeze({isPath,
  activate:auth.activate,
  login:async(code,pin)=>{dispose();return auth.login(code,pin);},
  acceptProtectedPasskeySession:async(code,token,ttl)=>{dispose();return auth.acceptProtectedPasskeySession(code,token,ttl);},
- canReview:auth.canReview,active:auth.active,invite:auth.invite,canInvite:auth.canInvite,
+ canReview:auth.canReview,active:auth.active,verify:auth.verify,invite:auth.invite,canInvite:auth.canInvite,
  clear(){dispose();return auth.close();},
  async write(file,rep,code,op){
   const p=new URLSearchParams({rep:String(rep),op:operation(file,String(rep),op)});
@@ -9395,7 +9410,7 @@ function veriPhotoAccessCard() {
     <button type="button" class="btn ghost" id="repPhotoEnrollBtn">Crear mi PIN</button></div>
   </section>`;
 }
-function veriOpenPhotoAccess(enroll) {
+function veriOpenPhotoAccess(enroll, forSend=false) {
   if (!state.session || !window.veriR2Forward) return;
   const actor = state.session;
   const id = 'veriInlinePhotoAccess';
@@ -9409,6 +9424,7 @@ function veriOpenPhotoAccess(enroll) {
   dialog.setAttribute('aria-labelledby','veriPhotoDialogTitle');
   dialog.innerHTML = `<form>
     <h3 id="veriPhotoDialogTitle" tabindex="-1" autofocus>${enroll?'Crear PIN de fotos':'Ingresar PIN de fotos'}</h3>
+    ${forSend?'<p>No se enviaron las fotos. Ingresa tu PIN para activar el envío y vuelve a tocar Enviar.</p>':''}
     ${enroll?`<p>Para proteger tu cuenta, primero pega el código de activación que te dio tu administrador. No necesitas abrir otra página.</p>
     <label>Código de activación<input name="invite" type="password" autocomplete="off" maxlength="64" pattern="[a-fA-F0-9]{64}" required></label>`:''}
     <label>${enroll?'PIN nuevo (6 dígitos)':'PIN de fotos (6 dígitos)'}<input name="pin" type="password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="${enroll?'new-password':'off'}" required></label>
@@ -10399,16 +10415,16 @@ function renderRepGroup(g){
     ${g.items.filter(hasUpload).map(m=>`<div class="rep-detail">${escapeHtml(m.motivo||'Sin motivo')}${repUploadHTML(m)}${repStartButtonHTML(m)}</div>`).join('')}
     </section>`;
 }
-function repStartChoiceHTML(choices){
-  return `<div class="rep-motive-dialog-head"><h3 id="repChoiceTitle">¿Qué vas a enviar?</h3><button type="button" class="btn ghost sm" data-rep-choice-close aria-label="Cancelar">✕</button></div>
+function repStartChoiceHTML(choices, required=false){
+  return `<div class="rep-motive-dialog-head"><h3 id="repChoiceTitle">${required?'Selecciona el motivo antes de enviar':'¿Qué vas a enviar?'}</h3><button type="button" class="btn ghost sm" data-rep-choice-close aria-label="Cancelar">✕</button></div>
     <div class="rep-motive-options">${choices.map((r,i)=>`<button type="button" class="btn secondary" data-rep-choice="${i}">${escapeHtml(r.motivo||('Motivo '+(i+1)))}${r.revisionEstado==='repetir'&&r.revisionMotivo?`<small>Devuelta: ${escapeHtml(r.revisionMotivo)}</small>`:''}</button>`).join('')}
     <button type="button" class="btn" data-rep-choice-all>${choices.length===2?'Ambos motivos':'Todos los motivos'}</button></div>`;
 }
-function repChooseStartMotives(choices){
+function repChooseStartMotives(choices, required=false){
   if(document.getElementById('repChoiceDialog')) return Promise.resolve(null);
   return new Promise(resolve=>{
     const d=document.createElement('dialog'); d.id='repChoiceDialog'; d.className='rep-motive-dialog';
-    d.setAttribute('aria-labelledby','repChoiceTitle'); d.innerHTML=repStartChoiceHTML(choices);
+    d.setAttribute('aria-labelledby','repChoiceTitle'); d.innerHTML=repStartChoiceHTML(choices,required);
     let picked=null;
     d.addEventListener('close',()=>{d.remove();resolve(picked);},{once:true});
     d.querySelector('[data-rep-choice-close]').onclick=()=>d.close();
@@ -11832,9 +11848,10 @@ function bindTabEvents(){
         if(!hasAdminAccess()) return; const motivo=prompt('Indica el motivo por el que debe tomarse nuevamente la fotografía:'); if(!motivo||!motivo.trim()){toast('Debes indicar el motivo.');return;}
         try{await patchPhotoReview(b.dataset.requestRetake,{revision_estado:'repetir',revision_motivo:motivo.trim(),revision_por:normalize(state.session||''),revision_fecha:new Date().toISOString()}); toast('Solicitud enviada al fotógrafo en Veri'); render();}catch(e){toast('No se pudo enviar la solicitud. Revisa las columnas de Supabase.');}
       });
-      document.querySelectorAll('[data-retake-photo]').forEach(inp=>inp.onchange=async()=>{const file=inp.files?.[0];if(!file)return;const photo=state.repetitionPhotos.find(x=>String(x.id)===String(inp.dataset.retakePhoto));if(!photo)return;const rep=state.repeticiones.find(x=>String(x.id)===String(photo.repeticionId));if(!rep||normalize(rep.fotografo||'')!==normalize(state.session||''))return;try{const newPath=await uploadVeriPhoto(file,rep.id);const now=new Date().toISOString();await patchRepPhoto(photo.id,{foto_path:newPath,ruta_archivo:newPath,nombre_archivo:file.name,estado:'pendiente',estado_revision:'pendiente',subida_en:now,fecha_subida:now,revisada_en:null,fecha_revision:null,revisada_por:null,revisado_por:null,aprobada_en:null,eliminar_despues_de:null});photo.path=newPath;photo.nombreArchivo=file.name;photo.estado='pendiente';photo.motivo='';photo.subidaEn=now;await refreshRepPhotos();await sb(`repeticiones?id=eq.${encodeURIComponent(rep.id)}`,{method:'PATCH',body:JSON.stringify({estado:'sent',archivado:false,foto_path:newPath,foto_subida_en:now,revision_estado:'pendiente',revision_motivo:''}),headers:{'Prefer':'return=minimal'}});rep.estado='sent';rep.archivado=false;rep.fotoPath=newPath;rep.revisionEstado='pendiente';toast('Foto reemplazada y enviada nuevamente a revisión');render();}catch(e){console.error(e);toast('No se pudo reemplazar la foto.');}});
+      document.querySelectorAll('[data-retake-photo]').forEach(inp=>inp.onchange=async()=>{const file=inp.files?.[0];if(!file)return;const photo=state.repetitionPhotos.find(x=>String(x.id)===String(inp.dataset.retakePhoto));if(!photo)return;const rep=state.repeticiones.find(x=>String(x.id)===String(photo.repeticionId));if(!rep||normalize(rep.fotografo||'')!==normalize(state.session||''))return;if(!await repPhotoSendReady())return;try{const newPath=await uploadVeriPhoto(file,rep.id);const now=new Date().toISOString();await patchRepPhoto(photo.id,{foto_path:newPath,ruta_archivo:newPath,nombre_archivo:file.name,estado:'pendiente',estado_revision:'pendiente',subida_en:now,fecha_subida:now,revisada_en:null,fecha_revision:null,revisada_por:null,revisado_por:null,aprobada_en:null,eliminar_despues_de:null});photo.path=newPath;photo.nombreArchivo=file.name;photo.estado='pendiente';photo.motivo='';photo.subidaEn=now;await refreshRepPhotos();await sb(`repeticiones?id=eq.${encodeURIComponent(rep.id)}`,{method:'PATCH',body:JSON.stringify({estado:'sent',archivado:false,foto_path:newPath,foto_subida_en:now,revision_estado:'pendiente',revision_motivo:''}),headers:{'Prefer':'return=minimal'}});rep.estado='sent';rep.archivado=false;rep.fotoPath=newPath;rep.revisionEstado='pendiente';toast('Foto reemplazada y enviada nuevamente a revisión');render();}catch(e){console.error(e);toast('No se pudo reemplazar la foto.');}});
       document.querySelectorAll('[data-retake]').forEach(inp=>inp.onchange=async()=>{
         const file=inp.files&&inp.files[0]; if(!file)return; const row=state.repeticiones.find(x=>String(x.id)===String(inp.dataset.retake)); if(!row||normalize(row.fotografo||'')!==normalize(state.session||''))return;
+        if(!await repPhotoSendReady())return;
         try{const path=await uploadVeriPhoto(file,row.id); await insertRepPhoto(row.id,path,file.name); await patchPhotoReview(row.id,{foto_path:path,foto_subida_en:new Date().toISOString(),revision_estado:'pendiente',revision_motivo:'',revision_por:'',revision_fecha:null,estado:'sent',archivado:false}); await refreshRepPhotos(); toast('Nueva fotografía enviada para revisión'); render();}catch(e){console.error(e);toast('No se pudo subir la foto a R2. Conserva el archivo y vuelve a intentar.');}
       });
     } else if(state.repView==='naming'){
@@ -12457,11 +12474,12 @@ async function saveRepetition(){
   const codigoBarras = normalize(document.getElementById('repBarras').value);
   const motivo = document.getElementById('repMotivo').value.trim();
   const categoria = document.getElementById('repCategoria')?.value || inferCategory(nombreProducto);
+  const photoFiles=Array.from(document.getElementById('repPhotoInput')?.files||[]);
+  if(photoFiles.length&&!await repPhotoSendReady())return;
   const payload = { codigo_producto:codigoProducto, nombre_producto:nombreProducto, categoria, fotografo, codigo_barras:codigoBarras, motivo, estado:'pending', archivado:false, fecha: Date.now() };
   try{
     const res = await sb('repeticiones', {method:'POST', body:JSON.stringify([payload]), headers:{'Prefer':'return=representation'}});
     const row = res[0];
-    const photoFiles=Array.from(document.getElementById('repPhotoInput')?.files||[]);
     let photoPath=null;
     for(let i=0;i<photoFiles.length;i++){const file=photoFiles[i];const path=await uploadVeriPhoto(file,row.id);if(!photoPath)photoPath=path;await insertRepPhoto(row.id,path,file.name);}
     if(photoPath){await sb(`repeticiones?id=eq.${encodeURIComponent(row.id)}`,{method:'PATCH',body:JSON.stringify({foto_path:photoPath,foto_subida_en:new Date().toISOString(),revision_estado:'pendiente',estado:'sent'}),headers:{'Prefer':'return=minimal'}});}
@@ -12558,7 +12576,7 @@ function openRepCapture(r,options){
   </div>
   <div class="rep-cap-foot"><span id="repCapCount"></span><button type="button" id="repCapSend" class="rep-cap-btn primary" disabled>Enviar</button></div>`;
   document.body.appendChild(m);
-  m.querySelector('#repCapClose').onclick=()=>{ const c=state.repCapture; if(c?.busy) return; if(c&&c.files.length && !confirm('Se descartarán las fotos de esta ventana y el producto volverá a pendientes. ¿Continuar?')) return; closeRepCapture(true); };
+  m.querySelector('#repCapClose').onclick=()=>{ const c=state.repCapture; if(c?.busy||c?.checkingSend) return; if(c&&c.files.length && !confirm('Se descartarán las fotos de esta ventana y el producto volverá a pendientes. ¿Continuar?')) return; closeRepCapture(true); };
   const cam=m.querySelector('#repCapCam'), pick=m.querySelector('#repCapPick');
   // Se copian los archivos a memoria ANTES de limpiar el input (en iPhone, limpiar el input antes puede dejar la foto sin leer).
   cam.onchange=async()=>{ const fs=Array.from(cam.files||[]); await repCapAddFiles(fs); cam.value=''; };
@@ -12566,7 +12584,7 @@ function openRepCapture(r,options){
   m.querySelector('#repCapPickBtn').onclick=()=>pick.click();
   m.querySelector('#repCapTake').onclick=()=>cam.click();   // siempre la cámara nativa del dispositivo (foto original, máxima calidad)
   { const save=m.querySelector('#repCapSaveCopy'); if(save) save.onclick=()=>{if(state.repCapture?.files.length) repSendDownload(); else toast('Todavía no hay fotos.');}; }
-  m.querySelector('#repCapSend').onclick=()=>state.repCapture?.directSend?repCapDoSend():repCapOpenSend();
+  m.querySelector('#repCapSend').onclick=repCapOpenSend;
   repCapRenderThumbs();
   // Si la app se cerró con fotos tomadas, se recuperan del respaldo local.
   const cc=state.repCapture;
@@ -12692,7 +12710,7 @@ function repResumeShow(items){
   sh.onclick=async(e)=>{
     if(e.target===sh){ close(); return; }
     const b=e.target.closest('[data-act]'); if(!b) return; const id=b.dataset.id, act=b.dataset.act;
-    if(act==='retry'){ const job=(state.repUploads||{})[id]; if(job){ job.status='queued'; render(); repUploadEnqueue(job); toast('Reintentando el envío…'); } drop(id); return; }
+    if(act==='retry'){ const job=(state.repUploads||{})[id]; if(job&&await repRetryWithSession(job))drop(id); return; }
     if(act==='discard'){ if(!confirm('¿Descartar estas fotos? El producto volverá a pendientes.')) return; const job=(state.repUploads||{})[id]; if(job){ delete state.repUploads[id]; job.items.forEach(repCapFree); } repDbDel(id); repRelease(id,true); drop(id); return; }
     if(act==='free'){ await repRelease(id); drop(id); return; }
     if(act==='reattach'){ close(); await repReattach(id); return; }
@@ -12725,12 +12743,49 @@ function repCapRenderThumbs(){
   const n=c.files.length, cnt=document.getElementById('repCapCount'), send=document.getElementById('repCapSend');
   if(cnt) cnt.textContent = n ? `${n} foto${n===1?'':'s'}` : 'Sin fotos';
   const takeLbl=document.querySelector('#repCapTake .lbl'); if(takeLbl) takeLbl.textContent = n ? 'Tomar otra foto' : 'Tomar foto';
-  if(send){ send.disabled = !n || c.busy; send.textContent = c.busy ? 'Enviando…' : 'Enviar'; }
+  if(send){ send.disabled = !n || c.busy || c.checkingSend; send.textContent = c.busy ? 'Enviando…' : c.checkingSend ? 'Verificando…' : 'Enviar'; }
 }
 /* ===== Envío en pasos: 1) descargar imágenes  2) confirmar  3) enviar  → animación de chulito ===== */
-function repCapOpenSend(){
-  const c=state.repCapture; if(!c||c.busy||!c.files.length) return;
+async function repCheckMotiveBeforeSend(c,r){
+  const choices=repSelectableMotives(r), ids=new Set(choices.map(x=>String(x.id)));
+  if(c.selectedMotives===undefined&&!c.directSend&&choices.length===1)return [String(r.id)];
+  if(c.selectedMotives?.length&&c.selectedMotives.every(id=>ids.has(id)))return [...new Set(c.selectedMotives)];
+  if(!choices.length){toast('No hay motivos disponibles. Tus fotos siguen aquí.');return null;}
+  const selected=await repChooseStartMotives(choices,true);
+  if(state.repCapture===c&&selected?.length){
+    c.selectedMotives=selected; c.directSend=true;
+    const box=document.getElementById('repCapMotives'), save=document.getElementById('repCapSaveCopy');
+    if(box)box.innerHTML=repCapMotivesHTML(c,r);
+    if(save)save.hidden=false;
+    repSendClose();
+    await repDraftSave(c);
+    toast('Motivo seleccionado. Toca Enviar para continuar.');
+  }
+  return null;
+}
+async function repPhotoSendReady(remote=true, stillHere=()=>true){
+  const actor=state.session, f=window.veriR2Forward;
+  if(!actor||!stillHere())return false;
+  if(!f){toast('No se pudo cargar el acceso a fotos. Conserva tus fotos y vuelve a intentar.');return false;}
+  try{
+    if(f.active(actor)&&(!remote||await f.verify(actor)))return state.session===actor&&stillHere();
+    if(state.session===actor&&stillHere())veriOpenPhotoAccess(false,true);
+  }catch(e){if(state.session===actor&&stillHere())toast('No pude verificar la sesión de fotos. Revisa tu conexión; tus fotos siguen guardadas.');}
+  return false;
+}
+async function repCaptureSendGate(c,r,remote){
+  c.checkingSend=true;
+  try{
+    const requested=await repCheckMotiveBeforeSend(c,r);
+    if(!requested||state.repCapture!==c)return null;
+    if(!await repPhotoSendReady(remote,()=>state.repCapture===c))return null;
+    return state.repCapture===c?requested:null;
+  }finally{c.checkingSend=false;if(state.repCapture===c)repCapRenderThumbs();}
+}
+async function repCapOpenSend(){
+  const c=state.repCapture; if(!c||c.busy||c.checkingSend||!c.files.length) return;
   if(c.directSend) return repCapDoSend();
+  const r=repCapRow(); if(!r||!await repCaptureSendGate(c,r,false))return;
   const m=document.getElementById('repCaptureModal'); if(!m) return;
   c.sendStep='download';
   const old=document.getElementById('repSendSheet'); if(old) old.remove();
@@ -12790,10 +12845,14 @@ async function repSendDownload(){
 }
 /* ===== Envío en segundo plano: al tocar “Enviar ahora” se cierra la ventana y las fotos suben solas ===== */
 async function repCapDoSend(){
-  const c=state.repCapture, r=repCapRow(); if(!c||!r||c.busy||!c.files.length)return;
+  const c=state.repCapture; let r=repCapRow(); if(!c||!r||c.busy||c.checkingSend||!c.files.length)return;
+  const requested=await repCaptureSendGate(c,r,true);
+  if(!requested||c.busy||state.repCapture!==c||!c.files.length)return;
+  r=repCapRow();
+  if(!r||r.archivado||r.estado!=='done'||(!state.repNoLockCols&&normalize(r.enProcesoPor||'')!==normalize(state.session||''))){
+    toast('Cambió quién está tomando la repetición. Tus fotos siguen aquí.');return;
+  }
   const picker=document.getElementById('repSendSheet');
-  const requested=c.selectedMotives||[String(r.id)];
-  if(!requested.length){toast('Marca por lo menos un motivo.');return;}
   const candidates=new Map(repSelectableMotives(r).map(x=>[String(x.id),x]));
   if(requested.some(id=>!candidates.has(id)||state.repUploads?.[id])){toast('Cambió el estado de un motivo. Tus fotos siguen aquí. Puedes guardar una copia antes de volver a Iniciar.');return;}
   const claimed=[], staged=[];
@@ -12844,6 +12903,15 @@ async function repCapDoSend(){
   staged.forEach(repUploadEnqueue);
 }
 let __repUpChain=Promise.resolve();
+async function repRetryWithSession(job){
+  if(job.checkingSession)return false;
+  job.checkingSession=true;
+  try{
+    if(!await repPhotoSendReady(true,()=>state.repUploads?.[job.id]===job))return false;
+    if(state.repUploads?.[job.id]!==job)return false;
+    repUploadEnqueue(job);render();return true;
+  }finally{job.checkingSession=false;}
+}
 function repUploadEnqueue(job){ job.status='queued'; __repUpChain=__repUpChain.then(()=>repUploadRun(job)).catch(()=>{}); }
 function repUploadInner(job){
   const err=job.status==='error';
@@ -12871,6 +12939,7 @@ async function repUploadRun(job){
   job.status='uploading'; job.error=''; repUploadPaint(job);
   const withRetry=async(fn)=>{ let last; for(let a=0;a<3;a++){ try{ return await fn(); }catch(e){ last=e; if(/imagen|30 MB/i.test(String(e&&e.message))) throw e; await new Promise(res=>setTimeout(res,1500*(a+1))); } } throw last; };
   try{
+    if(!window.veriR2Forward?.active(state.session))throw Error('Ingresa el PIN de fotos y vuelve a reintentar el envío');
     if(!job.items.length) throw new Error('no hay fotos guardadas para enviar; adjúntalas otra vez');
     if(!r){ try{ await refreshRepeticiones(); }catch(e){} r=state.repeticiones.find(x=>String(x.id)===key); }
     if(!r) throw new Error('no se encontró el producto (revisa tu conexión)');
@@ -12921,7 +12990,7 @@ document.addEventListener('click',e=>{
   const ra=e.target.closest&&e.target.closest('[data-rep-up-reattach]');
   if(ra){ repReattach(ra.dataset.repUpReattach); return; }
   const rb=e.target.closest&&e.target.closest('[data-rep-up-retry]');
-  if(rb){ const job=(state.repUploads||{})[rb.dataset.repUpRetry]; if(job&&job.status==='error'){ job.status='queued'; render(); repUploadEnqueue(job); } return; }
+  if(rb){ const job=(state.repUploads||{})[rb.dataset.repUpRetry]; if(job&&job.status==='error')repRetryWithSession(job); return; }
   const cb=e.target.closest&&e.target.closest('[data-rep-up-cancel]');
   if(cb){
     const k=cb.dataset.repUpCancel, job=(state.repUploads||{})[k]; if(!job) return;
