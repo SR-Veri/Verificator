@@ -7332,86 +7332,78 @@ function repCellText(cell){
   return String(cell.v).trim();
 }
 function parseRepeticionesWorkbook(wb, filterCode, existing){
-  const filterNorm = filterCode ? normalize(filterCode) : '';
-  const exKey=r=>String(r.codigoProducto||'').replace(/\s+/g,'').toUpperCase()||normalize(r.nombreProducto||'');
-  const exMap=new Map(); (existing||[]).forEach(r=>{ const k=exKey(r); if(!k) return; if(!exMap.has(k)) exMap.set(k,[]); exMap.get(k).push(r); });
-  const seen=new Set(); const updates=[]; const fixes=new Map();   // fixes: productos ya guardados cuya fila del Excel está en color (hecha) → se corrige solo nombre y código de barras por ID
-  const out=[]; const st={hojas:0, conColor:0, sinObservacion:0, duplicados:0, actualizados:0, sinCambios:0, otroFotografo:0, sinId:0, corregidos:0, idMovido:0, idRaro:0, idConflicto:0, columnas:''};
-  const idRx=/^\d{8}[_\-][^_\-\s]+[_\-]\d+/;
-  const pref=wb.SheetNames.filter(n=>normalize(n).includes('REPETIC'));
-  const rest=wb.SheetNames.filter(n=>!pref.includes(n));
-  for(const sn of pref.concat(rest)){
-    const sheet = wb.Sheets[sn]; if(!sheet || !sheet['!ref']) continue;
-    const range = XLSX.utils.decode_range(sheet['!ref']);
-    let hr=-1, H=[];
-    for(let R=range.s.r; R<=Math.min(range.e.r, range.s.r+40) && hr<0; R++){
-      const row=[]; for(let C=range.s.c; C<=range.e.c; C++) row[C]=normalize(repCellText(sheet[XLSX.utils.encode_cell({r:R,c:C})])).replace(/\s+/g,' ');
-      if(row.some(h=>h&&h.startsWith('NOMBRE')) && row.some(h=>h && h.startsWith('FOTOGRAF'))){ hr=R; H=row; }
+  const clean=v=>String(v??'').trim();
+  const key=v=>clean(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').toUpperCase();
+  const id=v=>clean(v).replace(/\s+/g,'').replace(/-/g,'_').toUpperCase();
+  const validId=v=>/^\d{8}_\d{1,3}_\d+$/.test(v);
+  const bars=v=>clean(v).replace(/\s+/g,'');
+  const validBar=v=>/^\d{6,14}$/.test(v);
+  const validPhoto=v=>/^[A-Z]{2}\d{2}$/.test(v);
+  const filter=key(filterCode);
+  const byId=new Map();
+  for(const r of existing||[]){const k=id(r.codigoProducto);if(!validId(k))continue;if(!byId.has(k))byId.set(k,[]);byId.get(k).push(r);}
+  const sig=(c,f,m)=>JSON.stringify([c,key(f),key(m)]);
+  const ids=new Map(), items=[], updates=[];
+  const stats={hojas:0,conColor:0,sinObservacion:0,duplicados:0,actualizados:0,sinCambios:0,otroFotografo:0,sinId:0,corregidos:0,idMovido:0,idRaro:0,idConflicto:0,invalidPhotographer:0,historico:0,columnas:''};
+  const preferred=wb.SheetNames.filter(n=>key(n)==='REPETICIONES');
+  const sheetNames=preferred.length?preferred:wb.SheetNames;
+  for(const sn of sheetNames){
+    const sheet=wb.Sheets[sn]; if(!sheet?.['!ref'])continue;
+    const range=XLSX.utils.decode_range(sheet['!ref']);
+    const cell=(r,c)=>c>=0?sheet[XLSX.utils.encode_cell({r,c})]:undefined;
+    let head=null, hr=-1;
+    for(let r=range.s.r;r<=Math.min(range.e.r,range.s.r+40);r++){
+      const H=[]; for(let c=range.s.c;c<=Math.min(range.e.c,range.s.c+64);c++)H[c]=key(repCellText(cell(r,c)));
+      const col=rx=>H.findIndex(h=>h&&rx.test(h));
+      const a=col(/^(?:ID(?:$|\s)|CODIGO (?:DEL )?PRODUCTO$)/), b=col(/^NOMBRE(?:$|\s)/), d=col(/^FOTOGRAF(?:O|A)(?:$|\s)/), h=col(/^(?:OBSERVACIONES?|MOTIVO)(?:$|\s)/);
+      const e=col(/^CODIGO (?:DE )?BARRAS(?: 1)?$/), f=col(/^CODIGO (?:DE )?BARRAS 2$/);
+      if([a,b,d,h].every(c=>c>=0)&&new Set([a,b,d,h]).size===4){head={a,b,d,h,e,f};hr=r;break;}
     }
-    let found=hr>=0;
-    if(!found){   // sin encabezados reconocibles: los datos empiezan en la primera fila cuya columna A tiene un ID válido
-      for(let R=range.s.r; R<=Math.min(range.e.r, range.s.r+40); R++){
-        if(idRx.test(repCellText(sheet[XLSX.utils.encode_cell({r:R,c:0})]).replace(/\s+/g,''))){ hr=R-1; found=true; break; }
-      }
-    }
-    if(!found) continue;
-    if(pref.length && !pref.includes(sn) && st.hojas) continue;   // si ya se leyó la hoja REPETICIONES, no se mezclan otras hojas
-    st.hojas++;
-    // Columnas FIJAS del Excel de repeticiones (no se adivinan por encabezado, para no mezclar datos):
-    // A = ID del producto · B = nombre asignado · C = fotógrafo original · D = código de barras · G = motivo de la repetición
-    const iCod=0, iNom=1, iFoto=2, iBar=4, iBar2=3, iObs=6, iCat=-1;   // código de barras: E; si E está vacío se usa D
-    st.columnas='A=ID · B=Nombre · C=Fotógrafo · E(o D)=Código de barras · G=Motivo';
-    for(let R=hr+1; R<=range.e.r; R++){
-      const cell=(C)=> C>=0 ? sheet[XLSX.utils.encode_cell({r:R,c:C})] : undefined;
-      const nombre = normalize(repCellText(cell(iNom)));
-      if(!nombre || nombre.startsWith('BASE ACTUAL')) continue;
-      if(cellHasFill(cell(iNom))){                                        // azul, amarillo, verde… → no se crea; solo nombre en blanco es pendiente
-        st.conColor++;
-        const idc=repCellText(cell(iCod)).replace(/\s+/g,'').toUpperCase();
-        const exc=idRx.test(idc)?(exMap.get(idc)||[])[0]:null;
-        if(exc && !fixes.has(exc.id)){
-          const cl=v=>repCellText(v).replace(/\s+/g,''), ok=v=>/^\d{6,14}$/.test(v), e1=cl(cell(iBar)), d1=cl(cell(iBar2));
-          const bar=ok(e1)?e1:(ok(d1)?d1:'');
-          const pf={}; if((exc.nombreProducto||'')!==nombre) pf.nombre_producto=nombre; if(bar && (exc.codigoBarras||'')!==bar) pf.codigo_barras=bar;
-          if(Object.keys(pf).length) fixes.set(exc.id,{patch:pf,code:idc,prev:exc,key:idc});
-        }
-        continue;
-      }
-      const motivo = repCellText(cell(iObs));
-      if(iObs>=0 && !motivo){ st.sinObservacion++; continue; }
-      const fotografo = normalize(repCellText(cell(iFoto)));
-      if(filterNorm && fotografo!==filterNorm){ st.otroFotografo++; continue; }
-      let codigo = repCellText(cell(iCod)).replace(/\s+/g,'').toUpperCase();
-      if(!idRx.test(codigo)){   // la fila trae el ID en otra columna: se toma de la misma fila, nunca de otra
-        for(let C=0;C<=9;C++){ const v=repCellText(cell(C)).replace(/\s+/g,'').toUpperCase(); if(idRx.test(v)){ codigo=v; st.idMovido++; break; } }
-        if(codigo && !idRx.test(codigo)) st.idRaro++;
-      }
-      if(!codigo) st.sinId++;
-      const key = codigo||nombre;
-      const clean=v=>repCellText(v).replace(/\s+/g,'');
-      const bcOk=v=>/^\d{6,14}$/.test(v);
-      const bE=clean(cell(iBar)), bD=clean(cell(iBar2));
-      const barras = bcOk(bE)?bE:(bcOk(bD)?bD:(bE||bD||'NO REPORTADO'));
-      if(seen.has(key)){ st.duplicados++; continue; }        // mismo ID repetido dentro del Excel (otra ronda del mismo producto)
-      seen.add(key);
-      const catRaw = iCat>=0 ? repCellText(cell(iCat)) : '';
-      const categoria = catRaw ? ((REP_CATEGORIES.find(c=>normalize(c)===normalize(catRaw))) || catRaw) : inferCategory(nombre);
-      const ex = (exMap.get(key)||[])[0];
-      if(ex){   // ya existe: se actualiza (igual que al actualizar una base), sin tocar su estado ni sus fotos
-        const patch={};
-        if((ex.nombreProducto||'')!==nombre) patch.nombre_producto=nombre;
-        if((ex.fotografo||'')!==fotografo) patch.fotografo=fotografo;
-        if((ex.codigoBarras||'')!==barras) patch.codigo_barras=barras;
-        if((ex.motivo||'')!==motivo) patch.motivo=motivo;
-        if((ex.categoria||'')!==(categoria||'')) patch.categoria=categoria;
-        if(Object.keys(patch).length){ updates.push({id:ex.id, patch, code:codigo||nombre, prev:ex}); st.actualizados++; } else st.sinCambios++;
-        continue;
-      }
-      out.push({ codigo_producto:codigo, nombre_producto:nombre, categoria, fotografo, codigo_barras:barras, motivo, estado:'pending', archivado:false, fecha:Date.now() });
+    if(!head)continue;
+    stats.hojas++;
+    const {a,b,d,h,e,f}=head;
+    const colName=i=>i>=0?XLSX.utils.encode_cell({r:0,c:i}).replace(/\d+$/,''):'—';
+    stats.columnas=[['ID',a],['Nombre',b],['Fotógrafo',d],['Código de barras',e],['Motivo',h]].map(([label,c])=>colName(c)+'='+label).join(' · ');
+    for(let r=hr+1;r<=range.e.r;r++){
+      const get=c=>repCellText(cell(r,c)), nombre=clean(get(b));
+      if([a,b,d,h].some(c=>key(get(c))==='REPETICIONES HECHAS')){stats.historico+=range.e.r-r;break;}
+      if(!nombre||key(nombre).startsWith('BASE ACTUAL'))continue;
+      if(cellHasFill(cell(r,b))||cellHasFill(cell(r,a))){stats.conColor++;continue;}
+      const codigo=id(get(a)); if(!validId(codigo)){stats.sinId++;continue;}
+      const motivo=clean(get(h));if(!motivo||/^(?:TRUE|FALSE|VERDADERO|FALSO)$/i.test(motivo)){stats.sinObservacion++;continue;}
+      const fotografo=key(get(d));if(!validPhoto(fotografo)){stats.invalidPhotographer++;continue;}
+      if(filter&&fotografo!==filter){stats.otroFotografo++;continue;}
+      const barcodeCandidates=[bars(get(e)),bars(get(f))].filter(validBar);
+      const k=sig(codigo,fotografo,motivo);
+      const row={codigo_producto:codigo,nombre_producto:nombre,fotografo,motivo,barcodeCandidates};
+      if(ids.has(k)){
+        const prev=ids.get(k);
+        if(prev&&(key(prev.nombre_producto)!==key(nombre)||prev.barcodeCandidates[0]!==barcodeCandidates[0])){ids.set(k,null);stats.idConflicto++;}
+        else stats.duplicados++;
+      }else ids.set(k,row);
     }
   }
-  fixes.forEach((f,id)=>{ if(seen.has(f.key)) return; updates.push({id, patch:f.patch, code:f.code, prev:f.prev}); st.corregidos++; });
-  return {items:out, updates, stats:st};
+  for(const [k,row] of ids){
+    if(!row)continue;
+    const {codigo_producto:codigo,nombre_producto:nombre,fotografo,motivo,barcodeCandidates}=row;
+    const saved=byId.get(codigo)||[];
+    const exact=saved.filter(x=>sig(codigo,x.fotografo,x.motivo)===k);
+    if(exact.length>1){stats.idConflicto++;continue;}
+    const prev=exact[0];
+    const legacy=saved.some(x=>!validPhoto(key(x.fotografo))||/^(?:TRUE|FALSE|VERDADERO|FALSO)$/i.test(clean(x.motivo)));
+    if(!prev&&legacy){stats.idConflicto++;continue;}
+    if(prev){
+      if(prev.archivado||prev.estado!=='pending'||prev.enProcesoPor){stats.sinCambios++;continue;}
+      const patch={};
+      if(key(prev.nombreProducto)!==key(nombre))patch.nombre_producto=nombre;
+      if(barcodeCandidates.length&&!barcodeCandidates.includes(bars(prev.codigoBarras)))patch.codigo_barras=barcodeCandidates[0];
+      if(Object.keys(patch).length){updates.push({id:prev.id,patch,code:codigo,prev});stats.actualizados++;}
+      else stats.sinCambios++;
+      continue;
+    }
+    items.push({codigo_producto:codigo,nombre_producto:nombre,fotografo,motivo,codigo_barras:barcodeCandidates[0]||'NO REPORTADO',categoria:inferCategory(nombre),estado:'pending',archivado:false,fecha:Date.now()});
+  }
+  return {items,updates,stats};
 }
 function importExcelRepeticiones(file, filterCode){
   if(!confirm(t('confirmImportRep'))) return;
@@ -7420,7 +7412,9 @@ function importExcelRepeticiones(file, filterCode){
     try{
       await ensureXLSX();
       const wb = XLSX.read(e.target.result, {type:'array', cellStyles:true, sheetStubs:true});
-      const {items, updates, stats} = parseRepeticionesWorkbook(wb, filterCode, state.repeticiones);
+      const latest=await fetchRepeticiones();
+      if(!Array.isArray(latest))throw Error('sin-lista-actual');
+      const {items, updates, stats} = parseRepeticionesWorkbook(wb, filterCode, latest.map(mapRepRow));
       if(!stats.hojas) throw new Error('sin-hoja-repeticiones');
       if(!items.length && !updates.length){ toast(`No hay cambios (${stats.conColor} con color, ${stats.sinObservacion} sin motivo, ${stats.sinCambios} ya estaban igual). Columnas: ${stats.columnas}`); return; }
       const cut=(v,n)=>{ v=String(v||''); return v.length>n?v.slice(0,n-1)+'…':v; };
@@ -7429,7 +7423,7 @@ function importExcelRepeticiones(file, filterCode){
       const lab={nombre_producto:'nombre',fotografo:'fotógrafo',codigo_barras:'código',motivo:'motivo',categoria:'categoría'};
       const descr=u=>{ const pr=u.prev||{}, parts=[]; if('nombre_producto' in u.patch) parts.push(`nombre «${cut(pr.nombreProducto,26)}» → «${cut(u.patch.nombre_producto,26)}»`); if('codigo_barras' in u.patch) parts.push(`código ${pr.codigoBarras||'—'} → ${u.patch.codigo_barras}`); Object.keys(u.patch).filter(k=>!['nombre_producto','codigo_barras'].includes(k)).forEach(k=>parts.push(lab[k]||k)); return `${u.code||u.id}: ${parts.join(' · ')}`; };
       const upSample=updates.slice().sort((a,b)=>prio(a)-prio(b)).slice(0,6).map(descr).join('\n');
-      const warn=[stats.corregidos?`${stats.corregidos} ya guardados se corrigen por su ID (nombre/código según el Excel)`:'',stats.idMovido?`${stats.idMovido} con el ID en otra columna (tomado de su misma fila)`:'',stats.idRaro?`${stats.idRaro} con ID de formato raro`:'',stats.idConflicto?`${stats.idConflicto} con un ID que ya existía en otro producto (se agregan aparte)`:'',stats.sinId?`${stats.sinId} sin ID`:''].filter(Boolean);
+      const warn=[stats.idConflicto?`${stats.idConflicto} motivos ambiguos se omiten`:'',stats.sinId?`${stats.sinId} sin ID válido se omiten`:'',stats.invalidPhotographer?`${stats.invalidPhotographer} sin fotógrafo válido se omiten`:'',stats.historico?'El histórico desde REPETICIONES HECHAS no se importa. No se borran ni se archivan registros existentes.':''].filter(Boolean);
       if(!confirm(`Vista previa: ${items.length} nuevos · ${updates.length} actualizaciones\n\n${sample||'(solo actualizaciones)'}${items.length>6?'\n…':''}${upSample?'\n\nSe modificarían (ID: campos):\n'+upSample+(updates.length>6?'\n…':''):''}${warn.length?'\n\n⚠ '+warn.join('\n⚠ '):''}\n\n¿Importar?`)) return;
       toast(t('loginLoading'));
       if(items.length) await insertRepeticionesRemote(items);
@@ -7439,7 +7433,7 @@ function importExcelRepeticiones(file, filterCode){
       await refreshRepeticiones();
       toast(`${t('imported')}: ${items.length} ${t('statusPending')} · ${stats.conColor} con color omitidos${updates.length?` · ${updates.length} actualizados`:''}${stats.sinCambios?` · ${stats.sinCambios} sin cambios`:''}${stats.sinId?` · ⚠ ${stats.sinId} sin ID`:''} · ${stats.columnas}`);
       renderRoot();
-    }catch(err){ console.error(err); toast(err&&err.message==='sin-hoja-repeticiones' ? 'No encontré una hoja con las columnas ID, NOMBRE y FOTOGRAFO en ese Excel.' : t('errorImport')); }
+    }catch(err){ console.error(err); toast(err&&err.message==='sin-hoja-repeticiones' ? 'No encontré los encabezados ID, NOMBRE, FOTÓGRAFO y OBSERVACIONES o MOTIVO en el Excel.' : t('errorImport')); }
   };
   reader.readAsArrayBuffer(file);
 }
