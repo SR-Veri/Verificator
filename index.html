@@ -9958,7 +9958,15 @@ function revCap(){
 }
 function revBlobTrim(){
   const cap=revCap();
-  const maxBytes=revDesktopPreload()?256*1024*1024:32*1024*1024;
+  const desktop=revDesktopPreload(),maxBytes=desktop?256*1024*1024:32*1024*1024;
+  if(!desktop&&revPlan.length){
+    const windowPaths=new Set(revPlan);
+    for(const [p,u] of revBlobCache){
+      if(p===revCurPath||windowPaths.has(p))continue;
+      try{URL.revokeObjectURL(u);}catch(_){}
+      revBlobCache.delete(p);revBytesTotal-=revBytes.get(p)||0;revBytes.delete(p);
+    }
+  }
   while(revBlobCache.size>cap||revBytesTotal>maxBytes){
     let victim=null, vr=-1;                                   // se descarta la más lejana en el orden de revisión
     for(const k of revBlobCache.keys()){ if(k===revCurPath) continue; const rk=revRank.has(k)?revRank.get(k):1e9; if(rk>vr){ vr=rk; victim=k; } }
@@ -10170,7 +10178,7 @@ async function revPreloadAround(){
   if(!P.length){revPlan=[];revRank.clear();revPrePaint();return;}
   revPlan=revRollingPaths(P,state.repReviewIndex||0,state.repReviewPhoto,desktop,!!navigator.connection?.saveData);
   revRank.clear();revPlan.forEach((pt,k)=>revRank.set(pt,k));
-  revPrePaint();
+  revBlobTrim();revPrePaint();
   await revEnsureUrls(revPlan);
   if(tok!==__revPre)return;
   if(revStagePending)try{await revStagePending;}catch(_){}
