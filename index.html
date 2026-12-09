@@ -9410,7 +9410,7 @@ function veriPhotoAccessCard() {
     <button type="button" class="btn ghost" id="repPhotoEnrollBtn">Crear mi PIN</button></div>
   </section>`;
 }
-function veriOpenPhotoAccess(enroll, forSend=false) {
+function veriOpenPhotoAccess(enroll, action=null) {
   if (!state.session || !window.veriR2Forward) return;
   const actor = state.session;
   const id = 'veriInlinePhotoAccess';
@@ -9424,7 +9424,7 @@ function veriOpenPhotoAccess(enroll, forSend=false) {
   dialog.setAttribute('aria-labelledby','veriPhotoDialogTitle');
   dialog.innerHTML = `<form>
     <h3 id="veriPhotoDialogTitle" tabindex="-1" autofocus>${enroll?'Crear PIN de fotos':'Ingresar PIN de fotos'}</h3>
-    ${forSend?'<p>No se enviaron las fotos. Ingresa tu PIN para activar el envío y vuelve a tocar Enviar.</p>':''}
+    ${action==='start'?'<p>Para iniciar o continuar esta repetición, activa las fotos con tu PIN. Después vuelve a tocar el botón de la repetición.</p>':action?'<p>No se enviaron las fotos. Ingresa tu PIN para activar el envío y vuelve a tocar Enviar.</p>':''}
     ${enroll?`<p>Para proteger tu cuenta, primero pega el código de activación que te dio tu administrador. No necesitas abrir otra página.</p>
     <label>Código de activación<input name="invite" type="password" autocomplete="off" maxlength="64" pattern="[a-fA-F0-9]{64}" required></label>`:''}
     <label>${enroll?'PIN nuevo (6 dígitos)':'PIN de fotos (6 dígitos)'}<input name="pin" type="password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="${enroll?'new-password':'off'}" required></label>
@@ -11785,6 +11785,7 @@ function bindTabEvents(){
           ? '¿Confirmas que las fotos de este producto ya se enviaron por otro medio?\n\nPasará a "Enviado" sin fotos en la app.'
           : '¿Pasar este producto a "En progreso"?';
         if(!confirm(ask)) return;
+        if(next==='done'&&!await repPhotoSendReady(true,()=>r.estado==='pending','start'))return;
         try{ await sb(`repeticiones?id=eq.${r.id}`, {method:'PATCH', body:JSON.stringify({estado:next}), headers:{'Prefer':'return=minimal'}}); r.estado=next; render(); }
         catch(err){ toast(t('errorImport')); }
       });
@@ -12490,14 +12491,21 @@ async function repClaim(r, me){
   catch(e){ if(!/en_proceso/i.test(String(e&&e.message))) throw e; state.repNoLockCols=true; return await sb(base,{method:'PATCH',body:JSON.stringify({estado:'done'}),headers:hdr}); }
 }
 async function repStart(id){
-  const r=state.repeticiones.find(x=>String(x.id)===String(id)); const me=normalize(state.session||''); if(!r||!me||r.archivado||state.repUploads?.[String(id)]||!['pending','done'].includes(r.estado)) return;
-  if(r.estado==='done' && r.enProcesoPor===me){ openRepCapture(r); return; }
+  const find=()=>state.repeticiones.find(x=>String(x.id)===String(id));
+  const eligible=r=>!!r&&!r.archivado&&!state.repUploads?.[String(id)]&&['pending','done'].includes(r.estado);
+  const me=normalize(state.session||'');
+  if(!me||!eligible(find()))return false;
+  if(!await repPhotoSendReady(true,()=>normalize(state.session||'')===me&&eligible(find()),'start'))return false;
+  const r=find();
+  if(!eligible(r))return false;
+  if(r.estado==='done' && r.enProcesoPor===me){ openRepCapture(r); return true; }
   if(r.estado==='done' && r.enProcesoPor && !repLockStale(r)){ toast('Ya lo está fotografiando '+repWorkerName(r.enProcesoPor)); return; }
   try{
     const rows=await repClaim(r, me);
     if(!rows||!rows.length){ toast('Otra persona acaba de tomar este producto.'); await pollRepeticiones(true); return; }
     r.estado='done'; r.enProcesoPor=me; r.enProcesoDesde=new Date().toISOString();
-    render(); openRepCapture(r);
+    if(normalize(state.session||'')!==me||!window.veriR2Forward?.active(me))return false;
+    render(); openRepCapture(r); return true;
   }catch(e){ console.error(e); toast('No se pudo iniciar. Revisa tu conexión e inténtalo de nuevo.'); }
 }
 async function repRelease(id, silent){
@@ -12685,7 +12693,7 @@ function repResumeShow(items){
     if(act==='discard'){ if(!confirm('¿Descartar estas fotos? El producto volverá a pendientes.')) return; const job=(state.repUploads||{})[id]; if(job){ delete state.repUploads[id]; job.items.forEach(repCapFree); } repDbDel(id); repRelease(id,true); drop(id); return; }
     if(act==='free'){ await repRelease(id); drop(id); return; }
     if(act==='reattach'){ close(); await repReattach(id); return; }
-    if(act==='cont'||act==='send'){ close(); await repStart(id); if(act==='send'){ await repResumeWait(()=>state.repCapture&&state.repCapture.files.length>0,2500); if(state.repCapture&&state.repCapture.files.length) repCapOpenSend(); } }
+    if(act==='cont'||act==='send'){ close(); const started=await repStart(id); if(started&&act==='send'){ await repResumeWait(()=>state.repCapture&&state.repCapture.files.length>0,2500); if(state.repCapture&&state.repCapture.files.length) repCapOpenSend(); } }
   };
 }
 async function repCapAddFiles(files){
@@ -12728,13 +12736,13 @@ function repCheckMotiveBeforeSend(c,r){
   }
   return ids;
 }
-async function repPhotoSendReady(remote=true, stillHere=()=>true){
+async function repPhotoSendReady(remote=true, stillHere=()=>true, action='send'){
   const actor=state.session, f=window.veriR2Forward;
   if(!actor||!stillHere())return false;
   if(!f){toast('No se pudo cargar el acceso a fotos. Conserva tus fotos y vuelve a intentar.');return false;}
   try{
     if(f.active(actor)&&(!remote||await f.verify(actor)))return state.session===actor&&stillHere();
-    if(state.session===actor&&stillHere())veriOpenPhotoAccess(false,true);
+    if(state.session===actor&&stillHere())veriOpenPhotoAccess(false,action);
   }catch(e){if(state.session===actor&&stillHere())toast('No pude verificar la sesión de fotos. Revisa tu conexión; tus fotos siguen guardadas.');}
   return false;
 }
@@ -12946,6 +12954,7 @@ async function repUploadRun(job){
 }
 async function repReattach(id){
   id=String(id);
+  if(!await repPhotoSendReady(true,()=>true,'start'))return;
   const job=(state.repUploads||{})[id];
   if(job){
     if(job.items.length) await repDbPut('draft',id,{items:job.items.map(repRecItem),name:job.name}); else await repDbDel(id);
@@ -12954,6 +12963,13 @@ async function repReattach(id){
   if(!state.repeticiones.find(x=>String(x.id)===id)){ try{ await refreshRepeticiones(); }catch(e){} }
   render(); await repStart(id);
 }
+document.addEventListener('click',e=>{
+  const input=e.target.closest?.('input[data-retake-photo],input[data-retake]');
+  if(input&&!window.veriR2Forward?.active(state.session)){
+    e.preventDefault();
+    if(state.session)veriOpenPhotoAccess(false,'start');
+  }
+},true);
 document.addEventListener('click',e=>{
   const ra=e.target.closest&&e.target.closest('[data-rep-up-reattach]');
   if(ra){ repReattach(ra.dataset.repUpReattach); return; }
