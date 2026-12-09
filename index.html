@@ -1238,6 +1238,8 @@ input[type=text],input[type=search],select,textarea{border-radius:15px;backgroun
 
 /* ===== Mobile layout stability ===== */
 html,body{width:100%;max-width:100%;overflow-x:hidden;overscroll-behavior-x:none;}
+html.veri-rep-search,html.veri-rep-search body{overscroll-behavior-y:none}
+@media(max-width:700px){#app #repSearchInput{font-size:16px!important}}
 .layout,.app{min-width:0;max-width:100%;}
 .app{box-sizing:border-box;}
 .home-grid,.home-card,.home-hero,.home-search{min-width:0;max-width:100%;box-sizing:border-box;}
@@ -8694,7 +8696,7 @@ function logout(){
   veriPhotoUrlCache.clear();
   localStorage.removeItem('vp_session');
   sessionStorage.removeItem('vp_admin_unlocked');
-  state.session = null; state.tab='home'; state.repReviewHistory=null;
+  state.session = null; state.tab='home'; state.repSearch=''; state.repReviewHistory=null; repSaveSearch();
   resetUserScopedState();
   state.loginStep='code'; state.loginCandidate=null; state.loginError=''; state.loginShowCode=false; state.loginFallback=null; state.termsAccepted=false; state.termsChecked=false;
   veriUnlockUI(true);
@@ -8737,12 +8739,53 @@ function veriRestoreForms(snap){
   });
   if(needSug){ try{ updateNamingSuggestion(); }catch(e){} }
 }
+const REP_SEARCH_MEMORY='veri_rep_search_tab_v1';
+let repSearchMemoryOwner=null;
+function repSearchMemory(){
+  const owner=normalize(state.session||'');
+  if(!owner)return;
+  if(repSearchMemoryOwner!==owner){
+    const first=repSearchMemoryOwner===null;
+    if(!first)state.repSearch='';
+    repSearchMemoryOwner=owner;
+    try{
+      const saved=JSON.parse(sessionStorage.getItem(REP_SEARCH_MEMORY)||'null');
+      if(first&&saved?.owner===owner&&saved.active&&typeof saved.q==='string'&&saved.q.trim()&&state.tab==='home'&&toolVisible('rep')){
+        state.repSearch=saved.q.slice(0,256);
+        if(['pending','taken','sent','archived','all'].includes(saved.status))state.repFilterStatus=saved.status;
+        state.tab='rep';state.repView='list';
+      }
+    }catch(_){}
+  }
+  repSaveSearch();
+}
+function repSaveSearch(){
+  const owner=normalize(state.session||''), q=String(state.repSearch||'').slice(0,256);
+  const active=!!(owner&&q.trim()&&state.tab==='rep'&&state.repView==='list');
+  document.documentElement.classList.toggle('veri-rep-search',active);
+  try{
+    if(owner&&active)sessionStorage.setItem(REP_SEARCH_MEMORY,JSON.stringify({owner,q,active,status:state.repFilterStatus}));
+    else sessionStorage.removeItem(REP_SEARCH_MEMORY);
+  }catch(_){}
+}
+function repRenderBackground(){
+  const input=document.getElementById('repSearchInput');
+  if(state.session&&state.tab==='rep'&&state.repView==='list'&&toolVisible('rep')&&input&&
+      (document.activeElement===input||String(state.repSearch||'').trim())&&
+      input.value===(state.repSearch||'')&&repRefreshSearchInPlace(true))return;
+  render();
+}
 function render(){
+  repSearchMemory();
   if(state.session&&state.tab==='home'&&document.querySelector('.veri-bento.hc-moving:not(.hc-drag-layer)'))return;
   const active=document.activeElement;
   if(state.session&&state.tab==='rep'&&state.repView==='list'&&active?.id==='repSearchInput'&&
      toolVisible('rep')&&active.value===(state.repSearch||'')&&repRefreshSearchInPlace()) return;
+  const scroller=document.scrollingElement;
+  const keep=state.tab==='rep'&&state.repView==='list'&&String(state.repSearch||'').trim()&&document.getElementById('repSearchInput')?.value===state.repSearch;
+  const top=keep&&scroller?scroller.scrollTop:0;
   const __snap=veriSnapForms(); try{ __renderCore(); } finally{ veriRestoreForms(__snap); }
+  if(keep&&top>0&&scroller&&document.getElementById('repSearchInput'))scroller.scrollTop=top;
 }
 function __renderCore(){
   applyTheme();
@@ -10122,7 +10165,7 @@ function renderRevFilters(){
 /* Se llama tras cada sondeo: repinta la revisión solo si cambió la cola, y se queda en el mismo producto. */
 function revAfterPoll(){
   if(state.tab!=='rep') return;
-  if(state.repView==='list'){ render(); return; }
+  if(state.repView==='list'){ repRenderBackground(); return; }
   if(state.repView!=='review') return;
   const el=document.activeElement; if(el&&/INPUT|TEXTAREA|SELECT/.test(el.tagName||'')) return;
   if(revQueueSig()===state.__revSig) return;
@@ -10779,7 +10822,7 @@ async function refreshVeriPhotoUrl(path){
 async function refreshVeriPhotoUrls(){
   const paths=[...new Set((state.repeticiones||[]).map(r=>r.fotoPath).filter(Boolean))];
   await Promise.all(paths.map(async p=>{try{await refreshVeriPhotoUrl(p);}catch(e){console.warn('No se pudo generar URL firmada para una foto de Veri:',e.message||e);}}));
-  if(state.tab==='rep') render();
+  if(state.tab==='rep') repRenderBackground();
 }
 let __saveQ=Promise.resolve();
 function saveRepPhotoToDevice(file, repId){
@@ -11759,6 +11802,7 @@ function bindRepSearchInput(input){
   const update=()=>{
     if(!input.isConnected||state.tab!=='rep'||state.repView!=='list')return;
     state.repSearch=input.value;
+    repSaveSearch();
     clearTimeout(timer);
     if(!composing)timer=setTimeout(()=>{if(input.isConnected&&state.tab==='rep'&&state.repView==='list')repRefreshSearchInPlace();},140);
   };
@@ -11766,7 +11810,7 @@ function bindRepSearchInput(input){
   input.oncompositionend=()=>{composing=false;update();};
   input.oninput=update;
 }
-function repRefreshSearchInPlace(){
+function repRefreshSearchInPlace(keepScroll=false){
   const results=document.getElementById('repSearchResults'), summary=document.getElementById('repSearchSummary'), status=document.getElementById('repStatusFilter');
   if(!results||!summary||!status)return false;
   // The search field itself never leaves the live DOM. iOS can keep its current keyboard layout.
@@ -11775,7 +11819,12 @@ function repRefreshSearchInPlace(){
   const nextResult=staged.content.querySelector('#repSearchResults'), nextSummary=staged.content.querySelector('#repSearchSummary'), nextStatus=staged.content.querySelector('#repStatusFilter');
   if(!nextResult||!nextSummary||!nextStatus)return false;
   if(summary.innerHTML!==nextSummary.innerHTML){summary.replaceChildren(...nextSummary.childNodes);bindRepSearchSummary();}
-  if(results.innerHTML!==nextResult.innerHTML){results.replaceChildren(...nextResult.childNodes);bindRepListItemActions(results);}
+  if(results.innerHTML!==nextResult.innerHTML){
+    const rootScroll=document.scrollingElement, top=rootScroll?.scrollTop||0;
+    results.replaceChildren(...nextResult.childNodes);
+    bindRepListItemActions(results);
+    if(keepScroll&&rootScroll&&top>0)rootScroll.scrollTop=top;
+  }
   if(status.innerHTML!==nextStatus.innerHTML){status.replaceChildren(...nextStatus.childNodes);status.value=state.repFilterStatus;}
   return true;
 }
