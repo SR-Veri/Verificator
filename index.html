@@ -2415,6 +2415,47 @@ html[data-theme="dark"], body[data-theme="dark"], [data-theme="dark"] body,
 <style id="veri-budget-open">.bud-claim{margin:14px 0 4px;padding:12px;border-radius:16px;background:rgba(10,132,255,.10);border:1px solid rgba(10,132,255,.35)}.bud-claim .bud-l{margin-top:0}.bud-claim-row{display:flex;gap:8px;align-items:center;margin:6px 0}.bud-claim-row input{flex:1;min-width:0}.bud-claim-row .btn{white-space:nowrap}</style>
 <style id="veri-nstore">.nstore{margin-bottom:12px}.nstore-top{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}.nstore-chips{display:flex;gap:8px;flex-wrap:wrap}.nstore-chip{border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;border-radius:999px;padding:8px 14px;font:inherit;font-weight:600;font-size:14px;cursor:pointer}.nstore-chip small{opacity:.7;margin-left:2px}.nstore-chip.on{background:#0a84ff;border-color:#0a84ff;color:#fff}.nstore-sec{margin-bottom:14px}.nstore-head{display:flex;justify-content:space-between;align-items:center;padding:6px 4px;margin-bottom:4px;font-size:14px;border-bottom:1px solid rgba(128,128,128,.25)}.nstore-head span{opacity:.7;font-weight:600}</style>
 <style id="veri-cartmeta">.cart-meta{margin-bottom:10px}.cart-meta-btns{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 10px}.cart-where{margin:6px 0 8px;border:1px solid rgba(128,128,128,.25);border-radius:14px;overflow:hidden}.cart-where-row{display:flex;align-items:center;gap:10px;padding:8px 12px;font-size:14px;border-bottom:1px solid rgba(128,128,128,.18)}.cart-where-row:last-child{border-bottom:0}.cart-where-row span{flex:1;min-width:0;opacity:.8}.cart-where-row em{font-style:normal;font-weight:700}.cart-group-chip small{opacity:.75}</style>
+<style id="veri-photo-access-style">
+#veriInlinePhotoAccess {
+  --pin-surface:#fff; --pin-ink:#171923; --pin-field:#f6f6fa; --pin-line:#666b78;
+  --pin-accent:#9d155a; --pin-danger:#a01b2d; --pin-focus:#244ed2;
+  color-scheme:light; background:var(--pin-surface); color:var(--pin-ink);
+  border:1px solid var(--pin-line); border-radius:20px; box-shadow:0 20px 70px #0004;
+  box-sizing:border-box; width:min(420px, calc(100% - 24px)); padding:18px;
+  position:fixed; inset:0; margin:auto; height:max-content;
+  max-height:calc(100vh - 24px); max-height:calc(100dvh - 24px);
+  overflow:auto; overscroll-behavior:contain; text-align:left; font:inherit;
+}
+[data-theme="dark"] #veriInlinePhotoAccess, #veriInlinePhotoAccess[data-theme="dark"] {
+  --pin-surface:#25252b; --pin-ink:#fafaff; --pin-field:#30323a; --pin-line:#a6aabb;
+  --pin-accent:#ff97c9; --pin-danger:#ffabb6; --pin-focus:#a8bbff; color-scheme:dark;
+}
+#veriInlinePhotoAccess::backdrop {background:#15152370}
+#veriInlinePhotoAccess form {display:grid;gap:12px;margin:0}
+#veriInlinePhotoAccess h3,#veriInlinePhotoAccess label,#veriInlinePhotoAccess p {
+  color:var(--pin-ink); -webkit-text-fill-color:currentColor; margin:0; opacity:1;
+}
+#veriInlinePhotoAccess h3 {font-size:21px;line-height:1.2}
+#veriInlinePhotoAccess p {font-size:15px;line-height:1.4}
+#veriInlinePhotoAccess label {display:grid;gap:5px;font-size:15px;font-weight:650}
+#veriInlinePhotoAccess input {
+  display:block; box-sizing:border-box; width:100%; min-height:44px; margin:0;
+  padding:8px 11px; border:1px solid var(--pin-line); border-radius:10px;
+  font:inherit; font-size:16px; background:var(--pin-field); color:var(--pin-ink);
+  -webkit-text-fill-color:currentColor;
+}
+#veriInlinePhotoAccess [role="alert"] {color:var(--pin-danger)}
+#veriInlinePhotoAccess [role="alert"]:empty {display:none}
+#veriInlinePhotoAccess .veri-pin-actions {display:flex;flex-wrap:wrap;gap:8px}
+#veriInlinePhotoAccess button {
+  appearance:none; padding:9px 14px; min-height:44px; margin:0;
+  border:1px solid var(--pin-line); border-radius:10px; font:inherit;font-weight:700;
+  color:var(--pin-ink); -webkit-text-fill-color:currentColor; opacity:1; background:var(--pin-field);
+}
+#veriInlinePhotoAccess button[type="submit"] {color:var(--pin-surface); background:var(--pin-accent);border-color:var(--pin-accent)}
+#veriInlinePhotoAccess :focus-visible {outline:2px solid var(--pin-focus);outline-offset:2px}
+#veriInlinePhotoAccess button:disabled {opacity:.55}
+</style>
 </head>
 <body data-theme="light">
 <script>
@@ -9270,18 +9311,18 @@ function veriOpenPhotoAccess(enroll) {
   old?.remove();
   const dialog = document.createElement('dialog');
   dialog.id = id;
-  dialog.className = 'card glass';
-  dialog.style.cssText = 'width:min(92vw,420px);box-sizing:border-box;padding:18px;color:var(--text,inherit);';
+  const theme = document.documentElement.getAttribute('data-theme') || document.body.getAttribute('data-theme');
+  if(theme === 'dark') dialog.setAttribute('data-theme','dark');
   dialog.setAttribute('aria-labelledby','veriPhotoDialogTitle');
-  dialog.innerHTML = `<form class="grid">
-    <h3 id="veriPhotoDialogTitle" style="margin:0">${enroll?'Crear PIN de fotos':'Ingresar PIN de fotos'}</h3>
+  dialog.innerHTML = `<form>
+    <h3 id="veriPhotoDialogTitle" tabindex="-1" autofocus>${enroll?'Crear PIN de fotos':'Ingresar PIN de fotos'}</h3>
     ${enroll?`<p>Para proteger tu cuenta, primero pega el código de activación que te dio tu administrador. No necesitas abrir otra página.</p>
     <label>Código de activación<input name="invite" type="password" autocomplete="off" maxlength="64" pattern="[a-fA-F0-9]{64}" required></label>`:''}
     <label>${enroll?'PIN nuevo (6 dígitos)':'PIN de fotos (6 dígitos)'}<input name="pin" type="password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="${enroll?'new-password':'off'}" required></label>
     ${enroll?`<label>Repite el PIN<input name="confirm" type="password" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" autocomplete="new-password" required></label>`:''}
-    <p class="err-text" role="alert" data-photo-error></p>
-    <div class="row wrap" style="gap:8px"><button class="btn" type="submit">${enroll?'Crear y continuar':'Continuar'}</button>
-    <button class="btn ghost" type="button" data-photo-close>Cancelar</button></div>
+    <p role="alert" data-photo-error></p>
+    <div class="veri-pin-actions"><button type="submit">${enroll?'Crear y continuar':'Continuar'}</button>
+    <button type="button" data-photo-close>Cancelar</button></div>
   </form>`;
   document.body.append(dialog);
   const form = dialog.querySelector('form');
