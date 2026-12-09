@@ -10415,48 +10415,11 @@ function renderRepGroup(g){
     ${g.items.filter(hasUpload).map(m=>`<div class="rep-detail">${escapeHtml(m.motivo||'Sin motivo')}${repUploadHTML(m)}${repStartButtonHTML(m)}</div>`).join('')}
     </section>`;
 }
-function repStartChoiceHTML(choices, required=false){
-  return `<div class="rep-motive-dialog-head"><h3 id="repChoiceTitle">${required?'Selecciona el motivo antes de enviar':'¿Qué vas a enviar?'}</h3><button type="button" class="btn ghost sm" data-rep-choice-close aria-label="Cancelar">✕</button></div>
-    <div class="rep-motive-options">${choices.map((r,i)=>`<button type="button" class="btn secondary" data-rep-choice="${i}">${escapeHtml(r.motivo||('Motivo '+(i+1)))}${r.revisionEstado==='repetir'&&r.revisionMotivo?`<small>Devuelta: ${escapeHtml(r.revisionMotivo)}</small>`:''}</button>`).join('')}
-    <button type="button" class="btn" data-rep-choice-all>${choices.length===2?'Ambos motivos':'Todos los motivos'}</button></div>`;
-}
-function repChooseStartMotives(choices, required=false){
-  if(document.getElementById('repChoiceDialog')) return Promise.resolve(null);
-  return new Promise(resolve=>{
-    const d=document.createElement('dialog'); d.id='repChoiceDialog'; d.className='rep-motive-dialog';
-    d.setAttribute('aria-labelledby','repChoiceTitle'); d.innerHTML=repStartChoiceHTML(choices,required);
-    let picked=null;
-    d.addEventListener('close',()=>{d.remove();resolve(picked);},{once:true});
-    d.querySelector('[data-rep-choice-close]').onclick=()=>d.close();
-    d.querySelectorAll('[data-rep-choice]').forEach(b=>b.onclick=()=>{picked=[String(choices[Number(b.dataset.repChoice)].id)];d.close();});
-    d.querySelector('[data-rep-choice-all]').onclick=()=>{picked=choices.map(r=>String(r.id));d.close();};
-    document.body.appendChild(d);
-    try{d.showModal();}catch(e){d.remove();resolve(null);toast('No se pudo abrir la selección.');}
-  });
-}
-let repStartChoosing=false;
+let repStartingFromCard=false;
 async function repStartFromCard(id){
-  if(repStartChoosing)return;
-  const row=state.repeticiones.find(x=>String(x.id)===String(id)), me=normalize(state.session||'');
-  if(!row||!me)return;
-  const choices=repSelectableMotives(row);
-  if(choices.length<2)return repStart(id);
-  repStartChoosing=true;
-  try{
-    const continuing=row.estado==='done'&&normalize(row.enProcesoPor||'')===me;
-    if(continuing){
-      const draft=await repDbTx('readonly',s=>s.get(repDbKey(row.id))).catch(()=>null);
-      if(draft?.kind==='draft'&&draft.directSend&&draft.selectedMotives?.length) return await repStart(id);
-    }
-    const selected=await repChooseStartMotives(choices);
-    if(!selected?.length)return;
-    const live=state.repeticiones.find(x=>String(x.id)===String(continuing?id:selected[0]));
-    if(!live||normalize(state.session||'')!==me||
-      selected.some(k=>!repSelectableMotives(live).some(x=>String(x.id)===k))){
-      toast('Cambió un motivo. Vuelve a tocar Iniciar.');return;
-    }
-    await repStart(live.id,{selectedMotives:selected,directSend:true});
-  }finally{repStartChoosing=false;}
+  if(repStartingFromCard)return;
+  repStartingFromCard=true;
+  try{await repStart(id);}finally{repStartingFromCard=false;}
 }
 async function repUndoNewClaim(r,stamp){
   const where=`repeticiones?id=eq.${encodeURIComponent(r.id)}&estado=eq.done&en_proceso_por=eq.${encodeURIComponent(normalize(state.session||''))}`+(stamp?'&en_proceso_desde=eq.'+encodeURIComponent(stamp):'');
@@ -12526,15 +12489,15 @@ async function repClaim(r, me){
   try{ return await sb(base+owner,{method:'PATCH',body:JSON.stringify({estado:'done',en_proceso_por:me,en_proceso_desde:now}),headers:hdr,silent:true}); }
   catch(e){ if(!/en_proceso/i.test(String(e&&e.message))) throw e; state.repNoLockCols=true; return await sb(base,{method:'PATCH',body:JSON.stringify({estado:'done'}),headers:hdr}); }
 }
-async function repStart(id, options){
+async function repStart(id){
   const r=state.repeticiones.find(x=>String(x.id)===String(id)); const me=normalize(state.session||''); if(!r||!me||r.archivado||state.repUploads?.[String(id)]||!['pending','done'].includes(r.estado)) return;
-  if(r.estado==='done' && r.enProcesoPor===me){ openRepCapture(r,options); return; }
+  if(r.estado==='done' && r.enProcesoPor===me){ openRepCapture(r); return; }
   if(r.estado==='done' && r.enProcesoPor && !repLockStale(r)){ toast('Ya lo está fotografiando '+repWorkerName(r.enProcesoPor)); return; }
   try{
     const rows=await repClaim(r, me);
     if(!rows||!rows.length){ toast('Otra persona acaba de tomar este producto.'); await pollRepeticiones(true); return; }
     r.estado='done'; r.enProcesoPor=me; r.enProcesoDesde=new Date().toISOString();
-    render(); openRepCapture(r,options);
+    render(); openRepCapture(r);
   }catch(e){ console.error(e); toast('No se pudo iniciar. Revisa tu conexión e inténtalo de nuevo.'); }
 }
 async function repRelease(id, silent){
@@ -12548,14 +12511,26 @@ async function repRelease(id, silent){
 
 /* ---- Ventana temporal de captura ---- */
 function repCapRow(){ const c=state.repCapture; return c ? state.repeticiones.find(x=>String(x.id)===String(c.id)) : null; }
-function repCapMotivesHTML(c,r){
-  const ids=c.selectedMotives||[String(r.id)];
-  const rows=ids.map(id=>state.repeticiones.find(x=>String(x.id)===id)).filter(Boolean);
-  return '<strong>Qué hay que repetir</strong><br>'+rows.map(x=>escapeHtml(x.motivo||'No se indicó un motivo.')+(x.revisionEstado==='repetir'&&x.revisionMotivo?'<br><small>Devuelta: '+escapeHtml(x.revisionMotivo)+'</small>':'')).join('<br>');
+function repAutoMotiveRows(r){
+  // One original repetition record is one motive. A review note never creates a record.
+  return [...new Map(repSelectableMotives(r).map(x=>[String(x.id),x])).values()];
 }
-function openRepCapture(r,options){
+function repCapMotivesHTML(rows){
+  const n=rows.length;
+  return '<strong>Qué hay que repetir</strong><br>'+rows.map(x=>escapeHtml(x.motivo||'No se indicó un motivo.')+(x.revisionEstado==='repetir'&&x.revisionMotivo?'<br><small>Devuelta: '+escapeHtml(x.revisionMotivo)+'</small>':'')).join('<br>')+(n>1?`<p class="small-note" style="margin:8px 0 0">Se envían juntos los ${n} motivos pendientes. Adjunta al menos ${n} fotos.</p>`:'');
+}
+function repSyncAutoMotives(c,r){
+  const rows=repAutoMotiveRows(r);
+  c.motiveCount=rows.length; c.directSend=rows.length>1;
+  const box=document.getElementById('repCapMotives'), save=document.getElementById('repCapSaveCopy');
+  if(box)box.innerHTML=repCapMotivesHTML(rows);
+  if(save)save.hidden=!c.directSend;
+  return rows.map(x=>String(x.id));
+}
+function openRepCapture(r){
   closeRepCapture(false);
-  state.repCapture={id:r.id, files:[], busy:false, stream:null,selectedMotives:options?.selectedMotives,directSend:!!options?.directSend};
+  const motives=repAutoMotiveRows(r);
+  state.repCapture={id:r.id, files:[], busy:false, stream:null,motiveCount:motives.length,directSend:motives.length>1};
   const m=document.createElement('div'); m.id='repCaptureModal'; m.className='veri-photo-modal rep-cap';
   m.innerHTML=`<div class="veri-photo-modal-head"><div class="veri-photo-modal-title">Fotografiar repetición <span style="opacity:.55;font-weight:500">· cámara nativa</span></div><button type="button" id="repCapClose">✕ Cancelar</button></div>
   <div class="rep-cap-body">
@@ -12563,7 +12538,7 @@ function openRepCapture(r,options){
       <div><span>Código</span> <b>${escapeHtml(r.codigoProducto||'—')}</b></div>
       <div><span>Código de barras</span> <b>${escapeHtml(r.codigoBarras||'—')}</b></div>
       ${r.fotografo?`<div><span>Fotógrafo original</span> <b>${escapeHtml(r.fotografo)}</b></div>`:''}</div>
-    <div class="rep-cap-motivo" id="repCapMotives">${repCapMotivesHTML(state.repCapture,r)}</div>
+    <div class="rep-cap-motivo" id="repCapMotives">${repCapMotivesHTML(motives)}</div>
     <div class="rep-cap-actions">
       <button type="button" class="rep-cap-bigbtn primary" id="repCapTake"><span class="ico">📷</span><span class="lbl">Tomar foto</span><span class="sub">Abre la cámara</span></button>
       <button type="button" class="rep-cap-bigbtn" id="repCapPickBtn"><span class="ico">🖼️</span><span class="lbl">Galería</span><span class="sub">Elige una o varias</span></button>
@@ -12591,11 +12566,7 @@ function openRepCapture(r,options){
   repDbTx('readonly',st=>st.get(repDbKey(r.id))).then(async rec=>{
     if(!rec||rec.kind!=='draft'||state.repCapture!==cc) return;
     const its=(await Promise.all((rec.items||[]).map(repItemFromRec))).filter(Boolean); if(!its.length||state.repCapture!==cc) return;
-    if(!options&&rec.directSend&&rec.selectedMotives?.length){
-      cc.directSend=true; cc.selectedMotives=rec.selectedMotives;
-      m.querySelector('#repCapMotives').innerHTML=repCapMotivesHTML(cc,r);
-      m.querySelector('#repCapSaveCopy').hidden=false;
-    }
+    repSyncAutoMotives(cc,repCapRow()||r);
     cc.files=its.concat(cc.files); repCapRenderThumbs();
     its.forEach(it=>veriMakeThumb(it.file).then(t=>{ if(!t) return; if(state.repCapture!==cc||!cc.files.includes(it)){ try{URL.revokeObjectURL(t);}catch(e){} return; } it.thumb=t; repCapRenderThumbs(); }));
     toast(`Se recuperaron ${its.length} foto${its.length===1?'':'s'} que habías tomado`);
@@ -12645,7 +12616,7 @@ const repDbKey=(id)=>normalize(state.session||'')+':'+String(id);
 function repDbPut(kind,id,payload){ return repDbTx('readwrite',s=>s.put(Object.assign({k:repDbKey(id),owner:normalize(state.session||''),id:String(id),kind,t:Date.now()},payload))).catch(e=>console.warn('repDb',e)); }
 function repDbDel(id){ return repDbTx('readwrite',s=>s.delete(repDbKey(id))).catch(()=>{}); }
 function repDbMine(){ const me=normalize(state.session||''); return repDbTx('readonly',s=>s.getAll()).then(a=>(a||[]).filter(x=>x.owner===me)).catch(()=>[]); }
-function repDraftSave(c){ if(!c) return; if(!c.files.length) return repDbDel(c.id); const r=state.repeticiones.find(x=>String(x.id)===String(c.id)); return repDbPut('draft',c.id,{items:c.files.map(repRecItem),selectedMotives:c.selectedMotives,directSend:c.directSend,name:(r&&(r.nombreProducto||r.codigoProducto))||'Producto'}); }
+function repDraftSave(c){ if(!c) return; if(!c.files.length) return repDbDel(c.id); const r=state.repeticiones.find(x=>String(x.id)===String(c.id)); return repDbPut('draft',c.id,{items:c.files.map(repRecItem),name:(r&&(r.nombreProducto||r.codigoProducto))||'Producto'}); }
 function repRecItem(i){ return {file:i.file,name:i.file&&i.file.name||'',type:i.file&&i.file.type||'',path:i.path||null,op:i.op||null,saved:!!i.saved}; }
 function repJobPersist(job){ return repDbPut('upload',job.id,{items:job.items.map(repRecItem),name:job.name,total:job.total,replace:job.replace||[]}); }
 async function repItemFromRec(x){
@@ -12741,27 +12712,21 @@ function repCapRenderThumbs(){
   box.querySelectorAll('[data-cap-view]').forEach(b=>b.onclick=()=>{ const f=c.files[Number(b.dataset.capView)]; if(!f) return; openVeriPhotoPreview(f.url,'Foto '+(Number(b.dataset.capView)+1),c.files.map((q,j)=>({src:q.url,title:'Foto '+(j+1)})),Number(b.dataset.capView)); const v=document.getElementById('veriPhotoModal'); if(v) v.style.zIndex=100002; });
   box.querySelectorAll('[data-cap-del]').forEach(b=>b.onclick=()=>{ const i=Number(b.dataset.capDel); const f=c.files[i]; if(!f) return; repCapFree(f); c.files.splice(i,1); repDraftSave(c); repCapRenderThumbs(); });
   const n=c.files.length, cnt=document.getElementById('repCapCount'), send=document.getElementById('repCapSend');
-  if(cnt) cnt.textContent = n ? `${n} foto${n===1?'':'s'}` : 'Sin fotos';
+  if(cnt) cnt.textContent = c.motiveCount>1 ? `${n} foto${n===1?'':'s'} · mínimo ${c.motiveCount}` : (n ? `${n} foto${n===1?'':'s'}` : 'Sin fotos');
   const takeLbl=document.querySelector('#repCapTake .lbl'); if(takeLbl) takeLbl.textContent = n ? 'Tomar otra foto' : 'Tomar foto';
   if(send){ send.disabled = !n || c.busy || c.checkingSend; send.textContent = c.busy ? 'Enviando…' : c.checkingSend ? 'Verificando…' : 'Enviar'; }
 }
 /* ===== Envío en pasos: 1) descargar imágenes  2) confirmar  3) enviar  → animación de chulito ===== */
-async function repCheckMotiveBeforeSend(c,r){
-  const choices=repSelectableMotives(r), ids=new Set(choices.map(x=>String(x.id)));
-  if(c.selectedMotives===undefined&&!c.directSend&&choices.length===1)return [String(r.id)];
-  if(c.selectedMotives?.length&&c.selectedMotives.every(id=>ids.has(id)))return [...new Set(c.selectedMotives)];
-  if(!choices.length){toast('No hay motivos disponibles. Tus fotos siguen aquí.');return null;}
-  const selected=await repChooseStartMotives(choices,true);
-  if(state.repCapture===c&&selected?.length){
-    c.selectedMotives=selected; c.directSend=true;
-    const box=document.getElementById('repCapMotives'), save=document.getElementById('repCapSaveCopy');
-    if(box)box.innerHTML=repCapMotivesHTML(c,r);
-    if(save)save.hidden=false;
+function repCheckMotiveBeforeSend(c,r){
+  const ids=repSyncAutoMotives(c,r);
+  if(!ids.length){toast('No hay motivos disponibles. Tus fotos siguen aquí.');return null;}
+  if(c.files.length<ids.length){
     repSendClose();
-    await repDraftSave(c);
-    toast('Motivo seleccionado. Toca Enviar para continuar.');
+    const missing=ids.length-c.files.length;
+    toast(`Son ${ids.length} motivos: agrega ${missing} foto${missing===1?'':'s'} más para enviar.`);
+    return null;
   }
-  return null;
+  return ids;
 }
 async function repPhotoSendReady(remote=true, stillHere=()=>true){
   const actor=state.session, f=window.veriR2Forward;
@@ -12776,16 +12741,19 @@ async function repPhotoSendReady(remote=true, stillHere=()=>true){
 async function repCaptureSendGate(c,r,remote){
   c.checkingSend=true;
   try{
-    const requested=await repCheckMotiveBeforeSend(c,r);
+    const requested=repCheckMotiveBeforeSend(c,r);
     if(!requested||state.repCapture!==c)return null;
     if(!await repPhotoSendReady(remote,()=>state.repCapture===c))return null;
-    return state.repCapture===c?requested:null;
+    return state.repCapture===c?repCheckMotiveBeforeSend(c,repCapRow()):null;
   }finally{c.checkingSend=false;if(state.repCapture===c)repCapRenderThumbs();}
 }
 async function repCapOpenSend(){
   const c=state.repCapture; if(!c||c.busy||c.checkingSend||!c.files.length) return;
+  const r=repCapRow(); if(!r)return;
+  repSyncAutoMotives(c,r);
   if(c.directSend) return repCapDoSend();
-  const r=repCapRow(); if(!r||!await repCaptureSendGate(c,r,false))return;
+  if(!await repCaptureSendGate(c,r,false))return;
+  if(c.directSend)return repCapDoSend();
   const m=document.getElementById('repCaptureModal'); if(!m) return;
   c.sendStep='download';
   const old=document.getElementById('repSendSheet'); if(old) old.remove();
@@ -12854,7 +12822,7 @@ async function repCapDoSend(){
   }
   const picker=document.getElementById('repSendSheet');
   const candidates=new Map(repSelectableMotives(r).map(x=>[String(x.id),x]));
-  if(requested.some(id=>!candidates.has(id)||state.repUploads?.[id])){toast('Cambió el estado de un motivo. Tus fotos siguen aquí. Puedes guardar una copia antes de volver a Iniciar.');return;}
+  if(candidates.size!==requested.length||requested.some(id=>!candidates.has(id)||state.repUploads?.[id])){toast('Cambiaron los motivos pendientes. Revisa la lista e intenta de nuevo; tus fotos siguen aquí.');repSyncAutoMotives(c,r);repCapRenderThumbs();return;}
   const claimed=[], staged=[];
   const actor=normalize(state.session||'');
   let backedUp=false;
@@ -12887,7 +12855,7 @@ async function repCapDoSend(){
   }catch(err){
     if(backedUp){
       await Promise.allSettled(staged.filter(j=>j.id!==parentKey).map(j=>repDbDel(j.id)));
-      if(staged.some(j=>j.id===parentKey))await repDbPut('draft',parentKey,{items:c.files.map(repRecItem),name:r.nombreProducto||r.codigoProducto,selectedMotives:c.selectedMotives,directSend:c.directSend});
+      if(staged.some(j=>j.id===parentKey))await repDbPut('draft',parentKey,{items:c.files.map(repRecItem),name:r.nombreProducto||r.codigoProducto});
     }
     await Promise.allSettled(claimed.map(({target,stamp})=>repUndoNewClaim(target,stamp)));
     c.busy=false;if(picker?.querySelector('#repSendGo'))picker.querySelector('#repSendGo').disabled=false;
@@ -13670,13 +13638,6 @@ html.lite .has-photo::after{background:none;box-shadow:inset 0 0 0 1.5px rgba(25
 <style id="veri-v6">
 /* ===== Hoja de envío en pasos + pantalla de éxito ===== */
 .rep-group-motives{padding-left:20px;margin:9px 0 14px;display:grid;gap:6px}
-.rep-motive-dialog{box-sizing:border-box;width:min(92vw,430px);max-height:82dvh;overflow:auto;border:1px solid var(--glass-border,#434959);border-radius:22px;padding:16px;background:var(--surface,#202531);color:var(--text-1,#fff);box-shadow:0 18px 72px #0007}
-.rep-motive-dialog::backdrop{background:#090d17a6}
-.rep-motive-dialog-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
-.rep-motive-dialog-head h3{margin:0;font-size:1.1rem}
-.rep-motive-options{display:grid;gap:8px}
-.rep-motive-options button{white-space:normal;min-height:44px;text-align:left}
-.rep-motive-options small{display:block;margin-top:4px;font-weight:400}
 .rep-send{position:absolute;inset:0;z-index:20;display:flex;align-items:flex-end;justify-content:center;background:rgba(3,5,9,.72);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);animation:repSendFade .25s ease}
 .rep-send.center{align-items:center}
 .rep-send-card{position:relative;width:100%;max-width:520px;background:#161a22;border:1px solid #333845;border-radius:26px 26px 0 0;padding:20px 16px calc(18px + env(safe-area-inset-bottom));color:#fff;animation:repSendUp .38s cubic-bezier(.22,1,.36,1);max-height:92%;overflow-y:auto}
