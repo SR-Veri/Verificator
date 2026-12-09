@@ -8854,6 +8854,7 @@ function renderHome(){
     budVisible()?extraCard('budget','budget','Presupuesto','Tus grupos, gastos y saldos.','<path d="M3 7a2 2 0 0 1 2-2h13v4"/><path d="M3 7v11a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2z"/><circle cx="16.5" cy="14.5" r="1.2"/>'):''
   ].join('');
   return `<section class="veri-home">
+    ${isAdmin()?'<aside class="card glass" style="margin:0 0 12px"><strong>Veri en Cloudflare</strong><p style="margin:6px 0 10px">Nueva base en blanco. Los datos de esta Veri no se trasladaron.</p><a class="btn sm" href="https://veri-cloud-copy.ssalgadoroa.workers.dev/" target="_blank" rel="noopener">Abrir Veri en Cloudflare</a></aside>':''}
     <div class="home-hero">
       <div class="home-greeting-row">
         <div>
