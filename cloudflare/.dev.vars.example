@@ -1,0 +1,2 @@
+APP_SESSION_SECRET=cambia-esto-por-un-secreto-aleatorio-de-32-caracteres-o-mas
+INITIAL_ADMIN_TOKEN=cambia-esto-por-otro-secreto-aleatorio-de-32-caracteres-o-mas

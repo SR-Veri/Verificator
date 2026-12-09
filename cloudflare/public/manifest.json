@@ -1,0 +1,14 @@
+{
+  "name": "Verificador de Productos",
+  "short_name": "Veri",
+  "lang": "es",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0A84FF",
+  "background_color": "#eef1f6",
+  "icons": [
+    { "src": "/icon.png", "type": "image/png", "sizes": "256x256" }
+  ]
+}
