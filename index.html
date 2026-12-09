@@ -10102,7 +10102,6 @@ function revKeepGroup(){
 function revQueueSig(){ return getReviewProducts().map(pr=>pr.key+':'+pr.photos.map(p=>p.key+p.estado+(p.motivo||'')).join(',')).join('|')+'#'+getReviewProducts(true).length; }
 function renderRevFilters(){
   const all=getReviewProducts(true), shown=getReviewProducts().length;
-  const codes=[...new Set(all.flatMap(pr=>pr.reps.map(r=>r.fotografo).concat(pr.photos.map(p=>p.subidoPor))).filter(Boolean))].sort();
   const dates=[...new Set(all.flatMap(pr=>pr.reps.map(repDateKey)).filter(Boolean))].sort().reverse();
   const stores=[...new Set(all.flatMap(pr=>pr.reps.map(repStoreKey)).filter(Boolean))].sort();
   const nActive=[state.rvFilterCode,state.rvFilterStore,state.rvFilterCat].filter(Boolean).length+xCount(state.rvX);
@@ -10212,10 +10211,17 @@ function repTakenOf(r,idx){
   if(r.enProcesoPor) codes.add(r.enProcesoPor);
   return {t,codes};
 }
+function repPhotographerCode(value){
+  const code=String(value??'').trim().toUpperCase();
+  return /^[A-Z]{2}[0-9]{2}$/.test(code)?code:'';
+}
+function repPhotographerOptions(rows){
+  return [...new Set((rows||[]).map(r=>repPhotographerCode(r.fotografo)).filter(Boolean))].sort();
+}
 function xMatch(r,X,idx,person){
   const tk=(person||X.from||X.to)?repTakenOf(r,idx):null;
   if(person){
-    const isO=r.fotografo===person, isR=tk.codes.has(person), role=X.role||'all';
+    const isO=repPhotographerCode(r.fotografo)===person, isR=[...tk.codes].some(code=>repPhotographerCode(code)===person), role=X.role||'all';
     if(role==='orig'?!isO:role==='rep'?!isR:!(isO||isR)) return false;
   }
   if(X.from||X.to){
@@ -10236,9 +10242,7 @@ function xSort(list,X,idx,getR){
   });
 }
 function xFiltersHTML(sec,X,legacy,rows,idx,caps){
-  const origCodes=rows.map(r=>r.fotografo).filter(Boolean);
-  const repCodes=caps.person?rows.flatMap(r=>[...repTakenOf(r,idx).codes]):[];
-  const people=[...new Set(origCodes.concat(repCodes))].sort();
+  const people=repPhotographerOptions(rows);
   const stores=[...new Set(rows.map(repStoreKey).filter(Boolean))].sort();
   const o=(v,l,cur)=>`<option value="${escapeHtml(v)}" ${cur===v?'selected':''}>${escapeHtml(l)}</option>`;
   const seg=(attr,val,cur,label)=>`<button type="button" class="rep-seg-btn ${cur===val?'on':''}" ${attr}="${val}" data-xsec="${sec}">${label}</button>`;
@@ -10280,11 +10284,13 @@ document.addEventListener('click',e=>{
   render();
 });
 function repFmtDate(k){ return k&&k.length===8?`${k.slice(0,4)}-${k.slice(4,6)}-${k.slice(6,8)}`:k; }
-/* Almacenes 01–23: el filtro agrupa por cadena (Éxito Américas, Éxito Bosa… → ÉXITO). */
+/* Almacenes 01–33: el filtro agrupa por cadena (Éxito Américas, Éxito Bosa… → ÉXITO). */
 const REP_STORE_NAME_DEF={1:'JUMBO CRA 30',2:'JUMBO AUTOSUR',3:'JUMBO CALLE 170',4:'ÉXITO AMÉRICAS',5:'ÉXITO COUNTRY',6:'ÉXITO BOSA',7:'ARA CHAPINERO',8:'D1 SAN MARCOS',9:'ARA NAVARRA',10:'ARA DINDALITO',11:'D1 ANDINO',12:'D1 LAS DELICIAS',13:'OLÍMPICA AMÉRICAS',14:'D1 EL CANEY',15:'ARA EL CANEY',16:'ÉXITO SAN MATEO',17:'OLÍMPICA EL CANEY',18:'JUMBO JARDÍN PLAZA',19:'OLÍMPICA GUAYMARAL',20:'ARA GUAYMARAL',21:'ÉXITO MELÉNDEZ',22:'METRO UNICENTRO',23:'D1 LA RIVIERA'};
 const REP_STORE_CHAIN_DEF={1:'JUMBO',2:'JUMBO',3:'JUMBO',18:'JUMBO',4:'ÉXITO',5:'ÉXITO',6:'ÉXITO',16:'ÉXITO',21:'ÉXITO',7:'ARA',9:'ARA',10:'ARA',15:'ARA',20:'ARA',8:'D1',11:'D1',12:'D1',14:'D1',23:'D1',13:'OLÍMPICA',17:'OLÍMPICA',19:'OLÍMPICA',22:'METRO'};
 /* Los códigos de supermercado se sincronizan solos desde la hoja "códigos supermercados" del Excel (tabla "supermercados" en Supabase).
    Lo de arriba es solo el respaldo; se guarda una copia local para que también funcione sin conexión. */
+// Cadenas confirmadas para los códigos nuevos, también si la hoja aún no los sincroniza.
+const REP_STORE_CHAIN_CONFIRMED=Object.freeze({24:'ÉXITO',25:'D1',26:'ARA',27:'D1',28:'JUMBO',29:'ARA',30:'ÉXITO',31:'JUMBO',32:'OLÍMPICA',33:'OLÍMPICA'});
 let REP_STORE_NAME={...REP_STORE_NAME_DEF}, REP_STORE_CHAIN={...REP_STORE_CHAIN_DEF};
 const REP_STORES_KEY='veri_supermercados_v1';
 function repChainFromName(n){ const x=String(n||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase().trim(); if(/^EXITO\b/.test(x)) return 'ÉXITO'; if(/^OLIMPICA\b/.test(x)) return 'OLÍMPICA'; return x.split(/\s+/)[0]||''; }
@@ -10315,9 +10321,12 @@ async function repLoadStores(force){
 }
 setInterval(()=>{ if(!document.hidden && state.session) repLoadStores(); }, 30*60*1000);   // por si la app queda abierta pasadas las 7:15
 setTimeout(()=>{ if(state.session) repLoadStores(); }, 3000);
-function repChainName(store){ const n=parseInt(store,10); return REP_STORE_CHAIN[n]||(store?('Almacén '+store):''); }
+function repChainName(store){ const n=parseInt(store,10); return REP_STORE_CHAIN_CONFIRMED[n]||REP_STORE_CHAIN[n]||(store?('Almacén '+store):''); }
 /* Nombre completo del almacén (ej. "OLÍMPICA AMÉRICAS") para mostrarlo en la tarjeta; el filtro sigue agrupando por cadena. */
-function repStoreName(store){ const n=parseInt(store,10); return REP_STORE_NAME[n]||repChainName(store); }
+function repStoreName(store){
+  const n=parseInt(store,10), name=REP_STORE_NAME[n], chain=REP_STORE_CHAIN_CONFIRMED[n];
+  return (name&&(!chain||repChainFromName(name)===chain)?name:null)||repChainName(store);
+}
 function repStoreKey(r){ const p=repParseId(r.codigoProducto); return p?repChainName(p.store):''; }
 function repFindPendingByCode(...codes){
   const cs=codes.map(c=>String(c||'').trim().toUpperCase()).filter(Boolean); if(!cs.length) return null;
@@ -10499,7 +10508,6 @@ function renderRepList(){
     .filter(r=> xMatch(r,state.repX,__xi,state.repFilterCode))
     .filter(r=> !q ? true : normalize([r.codigoProducto,r.nombreProducto,r.codigoBarras].join(' ')).includes(q));
   xSort(list,state.repX,__xi);
-  const codes = Array.from(new Set(state.repeticiones.map(r=>r.fotografo).filter(Boolean)));
   const dates = Array.from(new Set(state.repeticiones.map(repDateKey).filter(Boolean))).sort().reverse();
   const stores = Array.from(new Set(state.repeticiones.map(repStoreKey).filter(Boolean))).sort();
   const nPend = state.repeticiones.filter(r=>repStage(r)==='pending').length, nWork = state.repeticiones.filter(r=>repStage(r)==='progress').length, nSent = state.repeticiones.filter(r=>repStage(r)==='sent').length, nDone = state.repeticiones.filter(r=>repStage(r)==='approved').length;
@@ -12547,7 +12555,7 @@ async function saveRepetition(){
 /* Estados (ya existentes): pending = Pendiente · done = En progreso (alguien lo está fotografiando) · sent = Enviada, esperando revisión.
    Quién lo tiene en proceso se guarda en repeticiones.en_proceso_por (ver veri_repeticiones_en_proceso.sql). */
 const REP_LOCK_STALE_MS = 3*60*60*1000;
-function repWorkerName(code){ const p=(state.personas||[]).find(x=>x.codigo===code); return p&&p.nombre ? `${code} — ${p.nombre}` : (code||''); }
+function repWorkerName(code){ const p=(state.personas||[]).find(x=>repPhotographerCode(x.codigo)===code||x.codigo===code); return p&&p.nombre ? `${code} — ${p.nombre}` : (code||''); }
 function repLockStale(r){ return !!r.enProcesoDesde && (Date.now()-new Date(r.enProcesoDesde).getTime())>REP_LOCK_STALE_MS; }
 function repStartButtonHTML(r){
   const me=normalize(state.session||''); if(!me) return '';
