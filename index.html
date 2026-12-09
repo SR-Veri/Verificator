@@ -10273,6 +10273,63 @@ async function repExDownload(f){
   repExClose();
 }
 document.addEventListener('click',e=>{ if(e.target.closest&&e.target.closest('#repExportBtn')) repExOpen(); });
+// Keep one card per product ID, without coalescing the database rows that own photos.
+function repProductGroupKey(r){
+  const code=normalize(String(r.codigoProducto||'').replace(/\s+/g,''));
+  return code?'product:'+code:'row:'+String(r.id);
+}
+function repGroupMotives(list){
+  const map=new Map();
+  for(const r of list){
+    const k=repProductGroupKey(r);
+    if(!map.has(k))map.set(k,{r,items:[]});
+    map.get(k).items.push(r);
+  }
+  return [...map.values()];
+}
+function repSelectableMotives(r){
+  if(!r)return [];
+  const k=repProductGroupKey(r);
+  return [r,...state.repeticiones.filter(x=>String(x.id)!==String(r.id)&&k.startsWith('product:')&&repProductGroupKey(x)===k&&repStage(x)==='pending'&&!state.repUploads?.[String(x.id)])];
+}
+function repGroupLabel(r){
+  const n=normalize(r.fotografo||'');
+  return (r.motivo||'Sin motivo')+(n?' · '+n:'');
+}
+function renderRepGroup(g){
+  if(g.items.length===1)return renderRepItem(g.r);
+  const start=g.items.find(r=>repStage(r)==='progress'&&normalize(r.enProcesoPor)===normalize(state.session)&&!state.repUploads?.[String(r.id)])||g.items.find(r=>repStage(r)==='pending'&&!state.repUploads?.[String(r.id)]);
+  const r=g.r;
+  const states={pending:'Pendiente',progress:'En progreso',sent:'En revisión',approved:'Aprobado'};
+  return `<section class="rep-item"><div class="rep-title">${escapeHtml(r.nombreProducto||r.codigoProducto||'Producto')}</div>
+    <div class="rep-detail"><strong>ID:</strong> ${escapeHtml(r.codigoProducto||'')}</div>
+    <p class="rep-detail"><strong>Motivos de la repetición</strong></p>
+    <ul>${g.items.map(m=>`<li>${escapeHtml(repGroupLabel(m))} <span class="chip">${states[repStage(m)]||'Pendiente'}</span></li>`).join('')}</ul>
+    ${start?repStartButtonHTML(start):''}
+    <details><summary>Opciones por motivo</summary>${g.items.map(m=>renderRepItem(m,true)).join('')}</details>
+    </section>`;
+}
+function repMotivesPickerHTML(c){
+  const choices=repSelectableMotives(repCapRow());
+  if(choices.length<2)return '';
+  const selected=new Set(c.selectedMotives||[String(c.id)]);
+  return `<fieldset style="margin:12px 0;padding:10px;border:1px solid var(--glass-border);border-radius:12px"><legend>¿Qué motivos estás enviando?</legend>
+    <p class="small-note">Estas fotos se adjuntarán a cada motivo que marques. Los demás siguen pendientes.</p>
+    ${choices.map(r=>`<label style="display:block;margin:7px 0"><input type="checkbox" style="width:auto" data-send-motive value="${escapeHtml(String(r.id))}" ${selected.has(String(r.id))?'checked':''}> ${escapeHtml(repGroupLabel(r))}</label>`).join('')}
+    </fieldset>`;
+}
+function repPersistSelected(c,sheet){
+  const options=[...sheet.querySelectorAll('[data-send-motive]')];
+  if(options.length)c.selectedMotives=options.filter(x=>x.checked).map(x=>x.value);
+}
+async function repUndoNewClaim(r,stamp){
+  const where=`repeticiones?id=eq.${encodeURIComponent(r.id)}&estado=eq.done&en_proceso_por=eq.${encodeURIComponent(normalize(state.session||''))}`+(stamp?'&en_proceso_desde=eq.'+encodeURIComponent(stamp):'');
+  // A release must never clear a photo already submitted or a changed lock.
+  const changed=await sb(where,{method:'PATCH',body:JSON.stringify({estado:'pending',en_proceso_por:null,en_proceso_desde:null}),headers:{Prefer:'return=representation'}});
+  if(!changed?.length)throw Error('El motivo cambió mientras preparabas el envío.');
+  r.estado='pending';r.enProcesoPor='';r.enProcesoDesde=null;
+}
+
 function renderRepList(){
   const q=normalize(state.repSearch||''); const __xi=repTakenIndex(); xNormalize(state.repX,xCaps('rep'));
   let list = state.repeticiones
@@ -10294,7 +10351,8 @@ function renderRepList(){
   const dates = Array.from(new Set(state.repeticiones.map(repDateKey).filter(Boolean))).sort().reverse();
   const stores = Array.from(new Set(state.repeticiones.map(repStoreKey).filter(Boolean))).sort();
   const nPend = state.repeticiones.filter(r=>repStage(r)==='pending').length, nWork = state.repeticiones.filter(r=>repStage(r)==='progress').length, nSent = state.repeticiones.filter(r=>repStage(r)==='sent').length, nDone = state.repeticiones.filter(r=>repStage(r)==='approved').length;
-  const groups = REP_CATEGORIES.concat(['']).map(cat=>({cat,items:list.filter(r=>repCatOf(r)===cat)})).filter(g=>g.items.length);
+  const listGrouped=repGroupMotives(list);
+  const groups = REP_CATEGORIES.concat(['']).map(cat=>({cat,items:listGrouped.filter(g=>repCatOf(g.r)===cat)})).filter(g=>g.items.length);
   const hasFilters = state.repFilterCode||state.repFilterStore||state.repFilterCategory||state.repSearch||xOn(state.repX);
   const nActive = [state.repFilterCode,state.repFilterStore,state.repFilterCategory].filter(Boolean).length+xCount(state.repX);
   return `
@@ -10317,16 +10375,16 @@ function renderRepList(){
       <div class="row" style="margin-bottom:8px;gap:8px;align-items:center;">
         <button class="btn secondary sm rep-filter-toggle ${state.repFiltersOpen?'open':''}" type="button" id="repFiltersToggle" aria-expanded="${state.repFiltersOpen?'true':'false'}">${ICONS.sort||''} Filtros${nActive?` <span class="rep-filter-badge">${nActive}</span>`:''} <span class="rep-filter-caret">▾</span></button>
         ${hasFilters?`<button class="btn ghost sm" type="button" id="repClearFilters">✕ Limpiar</button>`:''}
-        <span class="small-note">${list.length} resultado${list.length===1?'':'s'}</span>
+        <span class="small-note">${listGrouped.length} producto${listGrouped.length===1?'':'s'}</span>
       </div>
       <div class="rep-filter-panel ${state.repFiltersOpen?'open':''}" id="repFilterPanel"><div class="rep-filter-inner"><div class="rep-filter-grid">
         ${xFiltersHTML('rep',state.repX,{orig:state.repFilterCode,store:state.repFilterStore,cat:state.repFilterCategory},state.repeticiones,__xi,xCaps('rep'))}
       </div></div></div>
-      <div style="margin-top:8px;">${list.length ? groups.map(g=>`<div class="category-head"><span>${g.cat||t('uncategorized')}</span><span class="category-count">${g.items.length}</span></div>${g.items.map(renderRepItem).join('')}`).join('') : `<div class="empty">${t('repositoryEmpty')}</div>`}</div>
+      <div style="margin-top:8px;">${list.length ? groups.map(g=>`<div class="category-head"><span>${g.cat||t('uncategorized')}</span><span class="category-count">${g.items.length}</span></div>${g.items.map(renderRepGroup).join('')}`).join('') : `<div class="empty">${t('repositoryEmpty')}</div>`}</div>
     </div>
   `;
 }
-function renderRepItem(r){
+function renderRepItem(r, nested=false){
   const stage=repStage(r), upJob=(state.repUploads||{})[String(r.id)];
   const statusLabel = stage==='pending'?(r.revisionEstado==='repetir'?t('statusPending')+(repMissingText(r)?' · falta algo':' · devuelta'):t('statusPending')):stage==='progress'?(upJob?(upJob.status==='error'?'En progreso · error al enviar':'En progreso · enviando fotos'):('En progreso'+(r.enProcesoPor?' · '+escapeHtml(repWorkerName(r.enProcesoPor)):''))):stage==='sent'?(t('statusSent')+' · en revisión'):t('archivedLabel');
   const dotCls={pending:'pending',progress:'working',sent:'sent',approved:'done'}[stage];
@@ -10343,10 +10401,10 @@ function renderRepItem(r){
   const reviewer = hasAdminAccess();
   const photographerOwns = normalize(r.fotografo||'')===normalize(state.session||'');
   return `<div class="rep-item">
-    <div class="rep-top"><div><div class="rep-title">${escapeHtml(r.nombreProducto || r.codigoProducto || '—')}</div>
-      ${r.codigoProducto ? `<div class="rep-detail"><strong>ID:</strong> ${escapeHtml(r.codigoProducto)} <button class="btn ghost sm" data-copy="${encodeURIComponent(r.codigoProducto)}" style="padding:2px 6px;">${ICONS.copy}</button></div>` : ''}
+    <div class="rep-top"><div><div class="rep-title">${escapeHtml(nested?(r.motivo||'Motivo'):(r.nombreProducto || r.codigoProducto || '—'))}</div>
+      ${!nested && r.codigoProducto ? `<div class="rep-detail"><strong>ID:</strong> ${escapeHtml(r.codigoProducto)} <button class="btn ghost sm" data-copy="${encodeURIComponent(r.codigoProducto)}" style="padding:2px 6px;">${ICONS.copy}</button></div>` : ''}
       ${r.codigoBarras ? `<div class="rep-detail"><strong>Código de barras:</strong> ${escapeHtml(r.codigoBarras)}</div>` : ''}
-      ${r.motivo ? `<div class="rep-detail"><strong>Motivo de la repetición:</strong> ${escapeHtml(r.motivo)}</div>` : ''}</div>
+      ${!nested && r.motivo ? `<div class="rep-detail"><strong>Motivo de la repetición:</strong> ${escapeHtml(r.motivo)}</div>` : ''}</div>
       ${reviewer ? `<button class="btn ghost sm" data-del="${r.id}">${ICONS.trash}</button>`:''}</div>
     <div class="rep-meta">${`<span class="chip">${escapeHtml(repCatOf(r)||t('uncategorized'))}</span>`}${r.fotografo ? `<span class="chip">Fotógrafo: ${escapeHtml(r.fotografo)}</span>`:''}${repParseId(r.codigoProducto)?`<span class="chip">${repFmtDate(repParseId(r.codigoProducto).date)} · ${escapeHtml(repStoreName(repParseId(r.codigoProducto).store))}</span>`:''}<span class="chip"><span class="status-dot ${dotCls}"></span>${statusLabel}</span>${reviewChip?`<span class="chip">${reviewChip}</span>`:''}</div>
     ${shownPhotos.length && liteHide ? veriLiteShowBtn(r.id,shownPhotos.length) : ''}
@@ -12558,11 +12616,13 @@ function repSendRender(){
   const cls=(k)=>k==='1'?(dl?'done':'active'):k==='2'?(ok?'done':(dl?'active':'locked')):(ok?'active':'locked');
   sh.innerHTML=`<div class="rep-send-card"><button type="button" class="rep-send-x" id="repSendX" aria-label="Cerrar">✕</button>
     <h3>Enviar ${n} foto${plural}</h3><p class="rep-send-sub">Sigue los pasos: primero guarda las imágenes en tu teléfono.</p>
+    ${repMotivesPickerHTML(c)}
     <ol class="rep-send-steps">
       <li class="${cls('1')}"><span class="n">${dl?'✓':'1'}</span><div class="b"><b>Descargar imágenes</b><small>Se guardan en tu teléfono antes de enviarlas.</small><button type="button" class="rep-cap-bigbtn ${dl?'':'primary'} row" id="repSendDl"><span class="ico">⬇️</span><span class="lbl">${dl?'Volver a descargar':'Descargar imágenes'}</span></button></div></li>
       <li class="${cls('2')}"><span class="n">${ok?'✓':'2'}</span><div class="b"><b>¿Ya descargaste las imágenes?</b><small>Confirma que quedaron guardadas.</small><button type="button" class="rep-cap-bigbtn ${dl&&!ok?'primary':''} row" id="repSendOk"><span class="ico">👍</span><span class="lbl">Sí, ya las descargué</span></button></div></li>
       <li class="${cls('3')}"><span class="n">3</span><div class="b"><b>Enviar</b><small>Se suben en calidad original y quedan en revisión.</small><button type="button" class="rep-cap-bigbtn ${ok?'primary':''} row" id="repSendGo"><span class="ico">🚀</span><span class="lbl">Enviar ahora</span></button></div></li>
     </ol></div>`;
+  sh.querySelectorAll('[data-send-motive]').forEach(x=>x.onchange=()=>repPersistSelected(c,sh));
   sh.querySelector('#repSendX').onclick=repSendClose;
   sh.onclick=(e)=>{ if(e.target===sh) repSendClose(); };
   sh.querySelector('#repSendDl').onclick=repSendDownload;
@@ -12591,20 +12651,57 @@ async function repSendDownload(){
   c.downloaded=true; c.confirmed=false; repSendRender();
 }
 /* ===== Envío en segundo plano: al tocar “Enviar ahora” se cierra la ventana y las fotos suben solas ===== */
-function repCapDoSend(){
-  const c=state.repCapture, r=repCapRow(); if(!c||!r||c.busy||!c.files.length) return;
-  const key=String(r.id);
-  if(state.repUploads && state.repUploads[key]) return;
-  // Fotos devueltas por el revisor: las nuevas las reemplazan en orden (así la repetición se puede completar).
-  const replace=(state.repetitionPhotos||[]).filter(f=>String(f.repeticionId)===key && f.estado==='repetir').map(f=>f.id);
-  const job={id:key, name:r.nombreProducto||r.codigoProducto||'Producto', items:c.files.slice(), total:c.files.length, done:0, status:'queued', replace};
-  (state.repUploads||(state.repUploads={}))[key]=job;
-  repJobPersist(job);
-  c.files=[];                       // las fotos pasan al trabajo de envío; la ventana ya no las libera
-  closeRepCapture(false);
-  toast('Enviando fotos en segundo plano · ya puedes seguir con otro producto');
-  render();
-  repUploadEnqueue(job);
+async function repCapDoSend(){
+  const c=state.repCapture, r=repCapRow(); if(!c||!r||c.busy||!c.files.length)return;
+  const picker=document.getElementById('repSendSheet');
+  if(picker)repPersistSelected(c,picker);
+  const requested=c.selectedMotives||[String(r.id)];
+  if(!requested.length){toast('Marca por lo menos un motivo.');return;}
+  const candidates=new Map(repSelectableMotives(r).map(x=>[String(x.id),x]));
+  if(requested.some(id=>!candidates.has(id)||state.repUploads?.[id])){toast('Cambió el estado de un motivo. Vuelve a abrir el envío para actualizarlo.');return;}
+  const claimed=[], staged=[];
+  const actor=normalize(state.session||'');
+  let backedUp=false;
+  const parentKey=String(r.id);
+  c.busy=true;
+  if(picker?.querySelector('#repSendGo'))picker.querySelector('#repSendGo').disabled=true;
+  try{
+    for(const id of requested){
+      const target=candidates.get(id);
+      if(id===parentKey)continue;
+      if(!actor||actor!==normalize(state.session||''))throw Error('Cambió la cuenta.');
+      const lock=await repClaim(target,actor);
+      if(!lock?.length)throw Error('Otra persona tomó el motivo «'+(target.motivo||'sin motivo')+'». No se enviaron fotos.');
+      const stamp=lock[0].en_proceso_desde||null;
+      target.estado='done';target.enProcesoPor=normalize(state.session||'');target.enProcesoDesde=stamp;
+      claimed.push({target,stamp});
+    }
+    for(const id of requested){
+      const target=candidates.get(id);
+      const replace=(state.repetitionPhotos||[]).filter(f=>String(f.repeticionId)===id&&f.estado==='repetir').map(f=>f.id);
+      const items=requested.length===1&&id===parentKey?c.files.slice():c.files.map(it=>({file:it.file,url:null,thumb:null,path:null,saved:false}));
+      const job={id,name:target.nombreProducto||target.codigoProducto||'Producto',items,total:items.length,done:0,status:'queued',replace};
+      staged.push(job);
+    }
+    if(!actor||actor!==normalize(state.session||''))throw Error('Cambió la cuenta.');
+    await repDbTx('readwrite',store=>{for(const job of staged)store.put({k:actor+':'+job.id,owner:actor,id:job.id,kind:'upload',t:Date.now(),items:job.items.map(repRecItem),name:job.name,total:job.total,replace:job.replace});});
+    backedUp=true;
+    if(!requested.includes(parentKey))await repUndoNewClaim(r,r.enProcesoDesde);
+  }catch(err){
+    if(backedUp){
+      await Promise.allSettled(staged.filter(j=>j.id!==parentKey).map(j=>repDbDel(j.id)));
+      if(staged.some(j=>j.id===parentKey))await repDbPut('draft',parentKey,{items:c.files.map(repRecItem),name:r.nombreProducto||r.codigoProducto});
+    }
+    await Promise.allSettled(claimed.map(({target,stamp})=>repUndoNewClaim(target,stamp)));
+    c.busy=false;if(picker?.querySelector('#repSendGo'))picker.querySelector('#repSendGo').disabled=false;
+    toast(err.message||'No se pudo preparar el envío. Tus fotos siguen aquí.');return;
+  }
+  if(!requested.includes(parentKey))await repDbDel(parentKey);
+  for(const job of staged)(state.repUploads||(state.repUploads={}))[job.id]=job;
+  if(!(requested.length===1&&requested[0]===parentKey))c.files.forEach(repCapFree);
+  c.files=[];closeRepCapture(false);render();
+  toast(staged.length===1?'Enviando las fotos del motivo elegido':'Enviando las fotos de '+staged.length+' motivos');
+  staged.forEach(repUploadEnqueue);
 }
 let __repUpChain=Promise.resolve();
 function repUploadEnqueue(job){ job.status='queued'; __repUpChain=__repUpChain.then(()=>repUploadRun(job)).catch(()=>{}); }
