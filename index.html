@@ -7250,7 +7250,9 @@ const REP_CAT_RULES=[
   [8,['MANZANA','BANANO','PLATANO','NARANJA','MANGO','PAPAYA','PI.A','UVA','FRESA','FRUTA','TOMATE','CEBOLLA','ZANAHORIA','LECHUGA','PAPA','YUCA','APIO','PEPINO','VEGETAL','VERDURA','LENTEJA','FRIJOL','GARBANZO','ARVEJA','SEMILLA','NUEZ','ALMENDRA','MANI','AGUACATE','LIMON','MORA','GUAYABA','MARACUYA'],[]]
 ].map(([i,st,ex])=>[i,new RegExp('\\b(?:'+st.join('|')+')'+(ex.length?'|\\b(?:'+ex.join('|')+')S?\\b':''))]);
 function inferCategory(name){
-  const n=normalize(name);
+  const n=normalize(name||'');
+  const details=n.split(',').slice(1).join(',').trim()||n;
+  if(/^PAN (?:TAJADO|EN REBANADAS)\b/.test(details))return REP_CATEGORIES[1];
   for(const [i,rx] of REP_CAT_RULES) if(rx.test(n)) return REP_CATEGORIES[i];
   return '';   // sin categorizar
 }
@@ -7279,7 +7281,7 @@ function repGroqChoices(reps, cache){
   const wanted=new Map();
   for(const r of reps){
     const k=repGroqKey(r);
-    if(repStage(r)!=='pending'||repOfficialCategory(r)||!k||cache.has(k)||wanted.has(k))continue;
+    if(repDisplayName(r)==='Producto por verificar'||repStage(r)!=='pending'||repOfficialCategory(r)||!k||cache.has(k)||wanted.has(k))continue;
     wanted.set(k,String(r.nombreProducto||'').trim().slice(0,180));
     if(wanted.size>=8)break;
   }
@@ -7331,6 +7333,7 @@ async function repGroqClassify(fetcher=fetch){
 
 function repCatOf(r){
   const official=repOfficialCategory(r); if(official)return official;
+  if(/^PAN (?:TAJADO|EN REBANADAS)\b/.test(normalize(r.nombreProducto||'').split(',').slice(1).join(',').trim()||normalize(r.nombreProducto||'')))return REP_CATEGORIES[1];
   const ai=repGroqCategory(r); if(ai)return ai;
   const c=String(r.categoria||'').trim();
   if(c){
@@ -7346,7 +7349,7 @@ async function insertRepeticionesRemote(list){
    Regla: es pendiente solo si la celda del NOMBRE no tiene color de relleno (sin relleno o blanco) y trae algo en
    OBSERVACIONES (lo que hay que repetir). Azul, amarillo, verde, etc. = ya tomado / en revisión → se ignora. */
 function repCellText(cell){
-  if(!cell||cell.v===undefined||cell.v===null) return '';
+  if(!cell||cell.t==='e'||cell.t==='b'||cell.v===undefined||cell.v===null) return '';
   if(typeof cell.v==='number'){
     if(cell.w && /^\d+$/.test(String(cell.w).trim())) return String(cell.w).trim();   // conserva ceros a la izquierda del código de barras
     return Number.isInteger(cell.v) ? String(Math.round(cell.v)) : String(cell.v);
@@ -7399,11 +7402,12 @@ function parseRepeticionesWorkbook(wb, filterCode, existing){
     const colName=i=>i>=0?XLSX.utils.encode_cell({r:0,c:i}).replace(/\d+$/,''):'—';
     stats.columnas=[['ID',a],['Nombre',b],['Fotógrafo',d],['Código de barras',e],['Motivo',h]].map(([label,c])=>colName(c)+'='+label).join(' · ');
     for(let r=hr+1;r<=range.e.r&&(cutoff===null||r<cutoff);r++){
-      const get=c=>repCellText(cell(r,c)), nombre=clean(get(b));
+      const get=c=>repCellText(cell(r,c)), nombre=repPlainValue(get(b));
       if(!nombre||key(nombre).startsWith('BASE ACTUAL'))continue;
       if(cellHasFill(cell(r,b))||cellHasFill(cell(r,a))){stats.conColor++;continue;}
       const codigo=id(get(a)); if(!validId(codigo)){stats.sinId++;continue;}
-      const motivo=clean(get(h));if(!motivo||/^(?:TRUE|FALSE|VERDADERO|FALSO)$/i.test(motivo)){stats.sinObservacion++;continue;}
+      if(id(nombre)===codigo){stats.idConflicto++;continue;}
+      const motivo=repPlainValue(get(h));if(!motivo){stats.sinObservacion++;continue;}
       const fotografo=key(get(d));if(!validPhoto(fotografo)){stats.invalidPhotographer++;continue;}
       if(filter&&fotografo!==filter){stats.otroFotografo++;continue;}
       const barcodeFields=[bars(get(e)),bars(get(f))];
@@ -7425,7 +7429,7 @@ function parseRepeticionesWorkbook(wb, filterCode, existing){
     const exact=saved.filter(x=>sig(codigo,x.fotografo,x.motivo)===k);
     if(exact.length>1){stats.idConflicto++;continue;}
     const prev=exact[0];
-    const legacy=saved.some(x=>!validPhoto(key(x.fotografo))||/^(?:TRUE|FALSE|VERDADERO|FALSO)$/i.test(clean(x.motivo)));
+    const legacy=saved.some(x=>!validPhoto(key(x.fotografo))||!repPlainValue(x.motivo));
     if(!prev&&legacy){stats.idConflicto++;continue;}
     if(prev){
       if(prev.archivado||prev.estado!=='pending'||prev.enProcesoPor){stats.sinCambios++;continue;}
@@ -10697,14 +10701,27 @@ function repGroupLabel(r){
   const n=normalize(r.fotografo||'');
   return (r.motivo||'Sin motivo')+(n?' · '+n:'');
 }
+const repAdminBusy=new Set();
+function repPlainValue(v){
+  if(typeof v!=='string')return '';
+  const t=v.trim();
+  return /^(?:TRUE|FALSE|VERDADERO|FALSO|#(?:REF!|N\/A|VALUE!|VALOR!|DIV\/0!|NAME\?|NUM!|NULL!|SPILL!|ERROR!))$/i.test(t)?'':t;
+}
+function repDisplayMotivo(r){return repPlainValue(r.motivo)||'Motivo por verificar';}
+function repDisplayName(r){
+  const n=repPlainValue(r.nombreProducto), id=normalize(r.codigoProducto||'');
+  return n&&normalize(n)!==id?n:'Producto por verificar';
+}
+function repDisplayPhotographer(r){const code=normalize(r.fotografo||'');return /^[A-Z]{2}\d{2}$/.test(code)?code:'';}
+
 function renderRepGroup(g){
   if(g.items.length===1)return renderRepItem(g.r);
   const start=g.items.find(r=>repStage(r)==='progress'&&normalize(r.enProcesoPor)===normalize(state.session)&&!state.repUploads?.[String(r.id)])||g.items.find(r=>repStage(r)==='pending'&&!state.repUploads?.[String(r.id)]);
   const r=g.r, states={pending:'Pendiente',progress:'En progreso',sent:'En revisión',approved:'Aprobado'};
   const hasUpload=m=>!!state.repUploads?.[String(m.id)];
-  return `<section class="rep-item"><div class="rep-title">${escapeHtml(r.nombreProducto||r.codigoProducto||'Producto')}</div>
+  return `<section class="rep-item"><div class="rep-title">${escapeHtml(repDisplayName(r))}</div>
     <div class="rep-detail"><strong>ID:</strong> ${escapeHtml(r.codigoProducto||'')}</div>
-    <ul class="rep-group-motives">${g.items.map(m=>`<li><span>${escapeHtml(m.motivo||'Sin motivo')}</span> <span class="chip">${repStage(m)==='pending'&&m.revisionEstado==='repetir'?'Devuelta':(states[repStage(m)]||'Pendiente')}</span></li>`).join('')}</ul>
+    <ul class="rep-group-motives">${g.items.map(m=>`<li><span>${escapeHtml(repDisplayMotivo(m))}</span> <span class="chip">${repStage(m)==='pending'&&m.revisionEstado==='repetir'?'Devuelta':(states[repStage(m)]||'Pendiente')}</span></li>`).join('')}</ul>
     ${start?repStartButtonHTML(start):''}
     ${g.items.filter(hasUpload).map(m=>`<div class="rep-detail">${escapeHtml(m.motivo||'Sin motivo')}${repUploadHTML(m)}${repStartButtonHTML(m)}</div>`).join('')}
     </section>`;
@@ -10803,12 +10820,12 @@ function renderRepItem(r, nested=false){
   const reviewer = hasAdminAccess();
   const photographerOwns = normalize(r.fotografo||'')===normalize(state.session||'');
   return `<div class="rep-item">
-    <div class="rep-top"><div><div class="rep-title">${escapeHtml(nested?(r.motivo||'Motivo'):(r.nombreProducto || r.codigoProducto || '—'))}</div>
+    <div class="rep-top"><div><div class="rep-title">${escapeHtml(nested?repDisplayMotivo(r):repDisplayName(r))}</div>
       ${!nested && r.codigoProducto ? `<div class="rep-detail"><strong>ID:</strong> ${escapeHtml(r.codigoProducto)} <button class="btn ghost sm" data-copy="${encodeURIComponent(r.codigoProducto)}" style="padding:2px 6px;">${ICONS.copy}</button></div>` : ''}
       ${r.codigoBarras ? `<div class="rep-detail"><strong>Código de barras:</strong> ${escapeHtml(r.codigoBarras)}</div>` : ''}
-      ${!nested && r.motivo ? `<div class="rep-detail"><strong>Motivo de la repetición:</strong> ${escapeHtml(r.motivo)}</div>` : ''}</div>
+      ${!nested ? `<div class="rep-detail"><strong>Motivo de la repetición:</strong> ${escapeHtml(repDisplayMotivo(r))}</div>` : ''}</div>
       ${reviewer ? `<button class="btn ghost sm" data-del="${r.id}">${ICONS.trash}</button>`:''}</div>
-    <div class="rep-meta">${`<span class="chip">${escapeHtml(repCatOf(r)||t('uncategorized'))}</span>`}${r.fotografo ? `<span class="chip">Fotógrafo: ${escapeHtml(r.fotografo)}</span>`:''}${repParseId(r.codigoProducto)?`<span class="chip">${repFmtDate(repParseId(r.codigoProducto).date)} · ${escapeHtml(repStoreName(repParseId(r.codigoProducto).store))}</span>`:''}<span class="chip"><span class="status-dot ${dotCls}"></span>${statusLabel}</span>${reviewChip?`<span class="chip">${reviewChip}</span>`:''}</div>
+    <div class="rep-meta">${`<span class="chip">${escapeHtml(repCatOf(r)||t('uncategorized'))}</span>`}${repDisplayPhotographer(r) ? `<span class="chip">Fotógrafo: ${escapeHtml(repDisplayPhotographer(r))}</span>`:'<span class="chip">Fotógrafo por verificar</span>'}${repParseId(r.codigoProducto)?`<span class="chip">${repFmtDate(repParseId(r.codigoProducto).date)} · ${escapeHtml(repStoreName(repParseId(r.codigoProducto).store))}</span>`:''}<span class="chip"><span class="status-dot ${dotCls}"></span>${statusLabel}</span>${reviewChip?`<span class="chip">${reviewChip}</span>`:''}</div>
     ${shownPhotos.length && liteHide ? veriLiteShowBtn(r.id,shownPhotos.length) : ''}
     ${shownPhotos.length && !liteHide ? `<div class="rep-photo-strip" style="display:flex;gap:8px;overflow:auto;margin-top:10px">${shownPhotos.map(f=>{return `<div style="min-width:100px;width:100px">${f.path?`<img data-rep-photo-path="${escapeHtml(f.path)}" alt="Foto" loading="lazy" decoding="async" style="width:100px;height:86px;object-fit:cover;border-radius:10px">`:''}<div class="small-note">${escapeHtml(f.estado)}</div>${photographerOwns && f.estado==='repetir'?`<label class="btn secondary sm" for="retake-photo-${f.id}">Reemplazar</label><input id="retake-photo-${f.id}" data-retake-photo="${f.id}" type="file" accept="image/*" capture="environment" style="display:none">`:''}</div>`}).join('')}</div>`:''}
     ${keepNote}
