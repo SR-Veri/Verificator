@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "veri-cloudflare",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-03",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "keep_vars": true,
+  "assets": {
+    "directory": "./public",
+    "run_worker_first": ["/api", "/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "veri-cloudflare",
+      "database_id": "9f038973-30f6-472e-b5dd-3abc1c97c376",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    { "binding": "PHOTOS", "bucket_name": "veri-repetition-photos" }
+  ],
+  "triggers": { "crons": ["17 * * * *"] },
+  "vars": { "PURGE_APPROVED_PHOTOS": "false" }
+}
