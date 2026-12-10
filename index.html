@@ -2593,6 +2593,10 @@ html:has(.rep-review-shell){overflow-anchor:none}
  .rep-review-shell:not(.wide) .rep-review-nav{margin-inline-start:0}
  .rep-review-shell:not(.wide) .rep-review-photo{height:clamp(260px,52dvh,620px)}
 }
+.rep-review-shell .rep-thumbs{
+ scrollbar-width:thin;
+ scrollbar-color:color-mix(in srgb,var(--text-2) 65%,transparent) var(--input-bg);
+}
 </style>
 </head>
 <body data-theme="light">
@@ -10249,7 +10253,12 @@ function revFit(img,aspect){
   // Mantiene el mismo tamaño en pantalla sin importar la resolución cargada (miniatura, intermedia u original).
   const stage=img.closest('[data-review-stage]'); if(!stage) return;
   aspect=aspect||Number(img.dataset.aspect)||0; if(!aspect) return; img.dataset.aspect=String(aspect);
-  const cw=stage.clientWidth||img.parentElement.clientWidth; let mh=parseFloat(getComputedStyle(img).maxHeight); if(!isFinite(mh)) mh=window.innerHeight*.68;
+  const cw=stage.clientWidth||img.parentElement.clientWidth;
+  const maxHeight=getComputedStyle(img).maxHeight;
+  const amount=parseFloat(maxHeight);
+  // A percentage refers to the stage height, never to a number of pixels.
+  const mh=maxHeight.endsWith('%')&&stage.clientHeight>0 ? stage.clientHeight*amount/100
+    : maxHeight.endsWith('px')&&Number.isFinite(amount) ? amount : window.innerHeight*.68;
   img.style.width=Math.max(40,Math.min(cw,mh*aspect))+'px'; img.style.height='auto';
 }
 function revSwap(img,src,lo,guard){
